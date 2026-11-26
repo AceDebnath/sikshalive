@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useCallback, memo } from 'react';
 import {
   Bell,
   Check,
@@ -48,6 +48,9 @@ export default function AdminPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('pending'); // 'pending' | 'approved' | 'rejected' | 'all'
   const [updatingId, setUpdatingId] = useState(null);
+  const [page, setPage] = useState(0);
+  const [hasMore, setHasMore] = useState(true);
+  const PAGE_SIZE = 50;
 
   // Batch & Live Manager State
   const [batches, setBatches] = useState([]);
@@ -63,28 +66,50 @@ export default function AdminPage() {
   const [savingPost, setSavingPost] = useState(false);
   const [batchPosts, setBatchPosts] = useState([]);
 
-  const loadAllAdminData = async () => {
-    setLoading(true);
-    const [{ data: enrData }, { data: batchData }, { data: secretData }] = await Promise.all([
-      supabase
-        .from('enrollments')
-        .select(
-          `
-          id,
-          amount_paid,
-          utr_number,
-          status,
-          created_at,
-          profiles ( full_name, email, phone ),
-          batches ( id, title )
+  const loadEnrollments = async (pageNum = 0, append = false) => {
+    const from = pageNum * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
+
+    let query = supabase
+      .from('enrollments')
+      .select(
         `
-        )
-        .order('created_at', { ascending: false }),
+        id,
+        amount_paid,
+        utr_number,
+        status,
+        created_at,
+        profiles ( full_name, email, phone ),
+        batches ( id, title )
+      `
+      )
+      .order('created_at', { ascending: false });
+
+    if (statusFilter !== 'all') {
+      query = query.eq('status', statusFilter);
+    }
+
+    const { data, error } = await query.range(from, to);
+
+    if (error) {
+      showToast(error.message, 'error');
+      return;
+    }
+
+    if (append) {
+      setEnrollments((prev) => [...prev, ...(data || [])]);
+    } else {
+      setEnrollments(data || []);
+    }
+    setHasMore((data || []).length === PAGE_SIZE);
+  };
+
+  const loadBatchesAndSecrets = async () => {
+    const [{ data: batchData }, { data: secretData }] = await Promise.all([
       supabase.from('batches').select('*').order('created_at', { ascending: false }),
       supabase.from('batch_secrets').select('*'),
     ]);
 
-    setEnrollments(enrData || []);
     setBatches(batchData || []);
 
     const map = {};
@@ -99,7 +124,12 @@ export default function AdminPage() {
     if (!selectedBatchId && batchData && batchData.length > 0) {
       setSelectedBatchId(batchData[0].id);
     }
+  };
 
+  const loadAllAdminData = async () => {
+    setLoading(true);
+    await Promise.all([loadEnrollments(0, false), loadBatchesAndSecrets()]);
+    setPage(0);
     setLoading(false);
   };
 
@@ -142,7 +172,7 @@ export default function AdminPage() {
     [enrollments]
   );
 
-  const handleUpdateEnrollmentStatus = async (enrollmentId, nextStatus) => {
+  const handleUpdateEnrollmentStatus = useCallback(async (enrollmentId, nextStatus) => {
     setUpdatingId(enrollmentId);
     const { error } = await supabase
       .from('enrollments')
@@ -163,7 +193,76 @@ export default function AdminPage() {
       );
     }
     setUpdatingId(null);
-  };
+  }, [showToast]);
+
+  // Memoized row component to prevent re-renders
+  const EnrollmentRow = memo(function EnrollmentRow({ row, updatingId, onApprove, onReject }) {
+    return (
+      <tr key={row.id} className="hover:bg-slate-50/70">
+        <td className="py-3.5 px-4">
+          <p className="font-bold text-[#0F172A]">
+            {row.profiles?.full_name || 'Unknown'}
+          </p>
+          <p className="text-xs text-slate-500">{row.profiles?.email}</p>
+          <p className="text-xs font-mono text-slate-600">{row.profiles?.phone}</p>
+        </td>
+        <td className="py-3.5 px-4">
+          <p className="font-semibold text-[#0F172A] max-w-[220px] truncate">
+            {row.batches?.title}
+          </p>
+          <p className="text-xs font-bold text-[#4F46E5]">
+            {formatInr(row.amount_paid)}
+          </p>
+        </td>
+        <td className="py-3.5 px-4 font-mono font-bold text-[#0F172A]">
+          {row.utr_number}
+        </td>
+        <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap">
+          {new Date(row.created_at).toLocaleString('en-IN', {
+            day: 'numeric',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+        </td>
+        <td className="py-3.5 px-4">
+          <span
+            className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold capitalize ${
+              row.status === 'approved'
+                ? 'bg-emerald-50 text-[#10B981] border border-emerald-200'
+                : row.status === 'pending'
+                ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                : 'bg-rose-50 text-rose-700 border border-rose-200'
+            }`}
+          >
+            {row.status}
+          </span>
+        </td>
+        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+          <div className="inline-flex items-center gap-2">
+            <button
+              type="button"
+              disabled={updatingId === row.id || row.status === 'approved'}
+              onClick={() => onApprove(row.id)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-[#10B981] hover:bg-emerald-600 disabled:opacity-40 transition"
+            >
+              <Check className="w-3.5 h-3.5" />
+              Approve
+            </button>
+            <button
+              type="button"
+              disabled={updatingId === row.id || row.status === 'rejected'}
+              onClick={() => onReject(row.id)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 disabled:opacity-40 transition"
+            >
+              <X className="w-3.5 h-3.5" />
+              Reject
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
+  });
 
   const handleEditBatch = (batch) => {
     setBatchForm({
@@ -314,7 +413,7 @@ export default function AdminPage() {
             Admin Console
           </span>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F172A]">
-            Payments &amp; Live Batch Manager
+            Payments & Live Batch Manager
           </h1>
         </div>
         <button
@@ -354,7 +453,7 @@ export default function AdminPage() {
               : 'border-transparent text-slate-500 hover:text-[#0F172A]'
           }`}
         >
-          Batch &amp; Live Class Manager
+          Batch & Live Class Manager
         </button>
       </div>
 
@@ -372,7 +471,7 @@ export default function AdminPage() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by UTR, student name, email, phone, or batch…"
+                placeholder="Search by UTR, student name, email, phone, or batch..."
                 className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-300 bg-[#F8FAFC] focus:bg-white focus:border-[#4F46E5] outline-none text-sm"
               />
             </div>
@@ -382,7 +481,10 @@ export default function AdminPage() {
                 <button
                   key={st}
                   type="button"
-                  onClick={() => setStatusFilter(st)}
+                  onClick={() => {
+                    setStatusFilter(st);
+                    setPage(0); // Reset pagination when filter changes
+                  }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize transition ${
                     statusFilter === st
                       ? 'bg-[#4F46E5] text-white'
@@ -400,87 +502,46 @@ export default function AdminPage() {
               No enrollment records match the current filter.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#F8FAFC] border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-                    <th className="py-3 px-4 font-bold">Student</th>
-                    <th className="py-3 px-4 font-bold">Batch &amp; Fee</th>
-                    <th className="py-3 px-4 font-bold">UTR Number</th>
-                    <th className="py-3 px-4 font-bold">Timestamp</th>
-                    <th className="py-3 px-4 font-bold">Status</th>
-                    <th className="py-3 px-4 font-bold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {filteredEnrollments.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-50/70">
-                      <td className="py-3.5 px-4">
-                        <p className="font-bold text-[#0F172A]">
-                          {row.profiles?.full_name || 'Unknown'}
-                        </p>
-                        <p className="text-xs text-slate-500">{row.profiles?.email}</p>
-                        <p className="text-xs font-mono text-slate-600">{row.profiles?.phone}</p>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <p className="font-semibold text-[#0F172A] max-w-[220px] truncate">
-                          {row.batches?.title}
-                        </p>
-                        <p className="text-xs font-bold text-[#4F46E5]">
-                          {formatInr(row.amount_paid)}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-[#0F172A]">
-                        {row.utr_number}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap">
-                        {new Date(row.created_at).toLocaleString('en-IN', {
-                          day: 'numeric',
-                          month: 'short',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold capitalize ${
-                            row.status === 'approved'
-                              ? 'bg-emerald-50 text-[#10B981] border border-emerald-200'
-                              : row.status === 'pending'
-                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                              : 'bg-rose-50 text-rose-700 border border-rose-200'
-                          }`}
-                        >
-                          {row.status}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={updatingId === row.id || row.status === 'approved'}
-                            onClick={() => handleUpdateEnrollmentStatus(row.id, 'approved')}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-[#10B981] hover:bg-emerald-600 disabled:opacity-40 transition"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            disabled={updatingId === row.id || row.status === 'rejected'}
-                            onClick={() => handleUpdateEnrollmentStatus(row.id, 'rejected')}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 disabled:opacity-40 transition"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            Reject
-                          </button>
-                        </div>
-                      </td>
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F8FAFC] border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
+                      <th className="py-3 px-4 font-bold">Student</th>
+                      <th className="py-3 px-4 font-bold">Batch & Fee</th>
+                      <th className="py-3 px-4 font-bold">UTR Number</th>
+                      <th className="py-3 px-4 font-bold">Timestamp</th>
+                      <th className="py-3 px-4 font-bold">Status</th>
+                      <th className="py-3 px-4 font-bold text-right">Actions</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {filteredEnrollments.map((row) => (
+                      <EnrollmentRow
+                        key={row.id}
+                        row={row}
+                        updatingId={updatingId}
+                        onApprove={handleUpdateEnrollmentStatus}
+                        onReject={handleUpdateEnrollmentStatus}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {hasMore && (
+                <div className="p-4 border-t border-slate-200 text-center">
+                  <button
+                    type="button"
+                    onClick={() => loadEnrollments(page + 1, true)}
+                    disabled={loading}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold text-[#4F46E5] bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 transition"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    Load More ({enrollments.length} loaded)
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       ) : (
@@ -489,7 +550,7 @@ export default function AdminPage() {
           {/* Live Stream Control Center per Batch */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm">
             <h2 className="text-lg font-extrabold text-[#0F172A] mb-1">
-              Live Stream Control (YouTube Live ID &amp; LIVE NOW Toggle)
+              Live Stream Control (YouTube Live ID & LIVE NOW Toggle)
             </h2>
             <p className="text-xs text-slate-500 mb-4">
               Paste an 11-character YouTube video ID or any YouTube Live URL. Stored privately in{' '}
@@ -694,7 +755,7 @@ export default function AdminPage() {
 
               <div>
                 <label className="block text-xs font-bold text-slate-600 mb-1">
-                  Syllabus JSON (Array of &#123; module, topics[] &#125;)
+                  Syllabus JSON (Array of &lcub; module, topics[] &rcub;)
                 </label>
                 <textarea
                   rows={5}
@@ -806,7 +867,7 @@ export default function AdminPage() {
                     onChange={(e) => setPostContent(e.target.value)}
                     placeholder={
                       postType === 'announcement'
-                        ? 'Write update details for enrolled students…'
+                        ? 'Write update details for enrolled students...'
                         : 'https://drive.google.com/file/d/.../view'
                     }
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
@@ -818,7 +879,7 @@ export default function AdminPage() {
                   disabled={savingPost || !selectedBatchId}
                   className="w-full py-2.5 rounded-xl text-sm font-bold text-white bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50"
                 >
-                  {savingPost ? 'Publishing…' : 'Publish to Classroom'}
+                  {savingPost ? 'Publishing...' : 'Publish to Classroom'}
                 </button>
               </form>
 

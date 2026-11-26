@@ -28,29 +28,29 @@ export default function ClassroomPage() {
     if (!user?.id || !batchId) return;
     setLoading(true);
 
-    const { data: batchData } = await supabase
-      .from('batches')
-      .select('id, slug, title, schedule_text')
-      .eq('id', batchId)
-      .maybeSingle();
+    // Run batch fetch + enrollment check in parallel
+    const [{ data: batchData }, { data: enr }] = await Promise.all([
+      supabase
+        .from('batches')
+        .select('id, slug, title, schedule_text')
+        .eq('id', batchId)
+        .maybeSingle(),
+      isAdmin
+        ? Promise.resolve({ data: { status: 'approved' } })
+        : supabase
+            .from('enrollments')
+            .select('status')
+            .eq('user_id', user.id)
+            .eq('batch_id', batchId)
+            .maybeSingle(),
+    ]);
 
     setBatch(batchData || null);
-
-    // Verify approved enrollment (or admin) before reading RLS-protected tables
-    let allowed = isAdmin;
-    if (!allowed) {
-      const { data: enr } = await supabase
-        .from('enrollments')
-        .select('status')
-        .eq('user_id', user.id)
-        .eq('batch_id', batchId)
-        .maybeSingle();
-      allowed = enr?.status === 'approved';
-    }
-
+    const allowed = isAdmin || enr?.status === 'approved';
     setHasAccess(allowed);
 
-    if (allowed) {
+    if (allowed && batchData) {
+      // Fetch secrets + feed in parallel
       const [{ data: secretData }, { data: feedData }] = await Promise.all([
         supabase
           .from('batch_secrets')
@@ -76,10 +76,11 @@ export default function ClassroomPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [batchId, user?.id, isAdmin]);
 
-  // Lightweight periodic Single-Device Session Lock check while watching live class (3 min + jitter)
+  // Lightweight periodic Single-Device Session Lock check while watching live class
+  // Runs every 5 min (instead of 3 min) with jitter
   useEffect(() => {
     if (!user?.id) return;
-    const intervalMs = 180000 + Math.floor(Math.random() * 20000);
+    const intervalMs = 300000 + Math.floor(Math.random() * 30000); // 5-5.5 min
     const timer = setInterval(() => {
       verifySessionLock(user.id);
     }, intervalMs);

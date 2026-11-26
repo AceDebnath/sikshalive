@@ -154,11 +154,17 @@ export function AuthProvider({ children }) {
     };
   }, [fetchProfile]);
 
-  // Lightweight re-verification when user returns to browser tab (zero Realtime overhead)
+  // Lightweight re-verification when user returns to browser tab
+  // Throttled: only runs if last check was > 5 min ago
   useEffect(() => {
     if (!user?.id) return;
+    let lastCheck = 0;
     const handleFocus = () => {
-      verifySessionLock(user.id);
+      const now = Date.now();
+      if (now - lastCheck > 300000) { // 5 min throttle
+        lastCheck = now;
+        verifySessionLock(user.id);
+      }
     };
     window.addEventListener('focus', handleFocus);
     return () => window.removeEventListener('focus', handleFocus);
