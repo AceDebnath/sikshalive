@@ -1,0 +1,860 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bell,
+  Check,
+  Edit3,
+  FileText,
+  Loader2,
+  Plus,
+  Radio,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { supabase, formatInr, extractYoutubeId } from '../lib/supabase';
+import { useToast } from '../context/ToastContext';
+
+const EMPTY_BATCH_FORM = {
+  id: null,
+  title: '',
+  slug: '',
+  short_description: '',
+  full_description: '',
+  price_inr: '',
+  thumbnail_url: '',
+  schedule_text: '',
+  is_published: true,
+  syllabusJson: JSON.stringify(
+    [
+      {
+        module: 'Module 1: Core Foundations',
+        topics: ['Orientation & Strategy', 'Live Problem Solving'],
+      },
+    ],
+    null,
+    2
+  ),
+};
+
+export default function AdminPage() {
+  const { showToast } = useToast();
+  const [activeTab, setActiveTab] = useState('payments'); // 'payments' | 'batches'
+  const [loading, setLoading] = useState(true);
+
+  // Payment Queue State
+  const [enrollments, setEnrollments] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('pending'); // 'pending' | 'approved' | 'rejected' | 'all'
+  const [updatingId, setUpdatingId] = useState(null);
+
+  // Batch & Live Manager State
+  const [batches, setBatches] = useState([]);
+  const [secretsByBatch, setSecretsByBatch] = useState({});
+  const [batchForm, setBatchForm] = useState(EMPTY_BATCH_FORM);
+  const [savingBatch, setSavingBatch] = useState(false);
+
+  // Announcements & Notes Manager State
+  const [selectedBatchId, setSelectedBatchId] = useState('');
+  const [postType, setPostType] = useState('announcement');
+  const [postTitle, setPostTitle] = useState('');
+  const [postContent, setPostContent] = useState('');
+  const [savingPost, setSavingPost] = useState(false);
+  const [batchPosts, setBatchPosts] = useState([]);
+
+  const loadAllAdminData = async () => {
+    setLoading(true);
+    const [{ data: enrData }, { data: batchData }, { data: secretData }] = await Promise.all([
+      supabase
+        .from('enrollments')
+        .select(
+          `
+          id,
+          amount_paid,
+          utr_number,
+          status,
+          created_at,
+          profiles ( full_name, email, phone ),
+          batches ( id, title )
+        `
+        )
+        .order('created_at', { ascending: false }),
+      supabase.from('batches').select('*').order('created_at', { ascending: false }),
+      supabase.from('batch_secrets').select('*'),
+    ]);
+
+    setEnrollments(enrData || []);
+    setBatches(batchData || []);
+
+    const map = {};
+    for (const row of secretData || []) {
+      map[row.batch_id] = {
+        youtube_live_id: row.youtube_live_id || '',
+        is_live_now: Boolean(row.is_live_now),
+      };
+    }
+    setSecretsByBatch(map);
+
+    if (!selectedBatchId && batchData && batchData.length > 0) {
+      setSelectedBatchId(batchData[0].id);
+    }
+
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    loadAllAdminData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!selectedBatchId) {
+      setBatchPosts([]);
+      return;
+    }
+    supabase
+      .from('announcements_and_notes')
+      .select('*')
+      .eq('batch_id', selectedBatchId)
+      .order('created_at', { ascending: false })
+      .then(({ data }) => setBatchPosts(data || []));
+  }, [selectedBatchId]);
+
+  // Payment Queue Filtering
+  const filteredEnrollments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return enrollments.filter((row) => {
+      if (statusFilter !== 'all' && row.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        row.utr_number?.toLowerCase().includes(q) ||
+        row.profiles?.full_name?.toLowerCase().includes(q) ||
+        row.profiles?.email?.toLowerCase().includes(q) ||
+        row.profiles?.phone?.toLowerCase().includes(q) ||
+        row.batches?.title?.toLowerCase().includes(q)
+      );
+    });
+  }, [enrollments, searchQuery, statusFilter]);
+
+  const pendingCount = useMemo(
+    () => enrollments.filter((e) => e.status === 'pending').length,
+    [enrollments]
+  );
+
+  const handleUpdateEnrollmentStatus = async (enrollmentId, nextStatus) => {
+    setUpdatingId(enrollmentId);
+    const { error } = await supabase
+      .from('enrollments')
+      .update({ status: nextStatus })
+      .eq('id', enrollmentId);
+
+    if (error) {
+      showToast(error.message || 'Failed to update status.', 'error');
+    } else {
+      setEnrollments((prev) =>
+        prev.map((item) => (item.id === enrollmentId ? { ...item, status: nextStatus } : item))
+      );
+      showToast(
+        nextStatus === 'approved'
+          ? 'Enrollment approved — classroom unlocked for student.'
+          : 'Enrollment marked as rejected.',
+        nextStatus === 'approved' ? 'success' : 'warning'
+      );
+    }
+    setUpdatingId(null);
+  };
+
+  const handleEditBatch = (batch) => {
+    setBatchForm({
+      id: batch.id,
+      title: batch.title || '',
+      slug: batch.slug || '',
+      short_description: batch.short_description || '',
+      full_description: batch.full_description || '',
+      price_inr: String(batch.price_inr ?? ''),
+      thumbnail_url: batch.thumbnail_url || '',
+      schedule_text: batch.schedule_text || '',
+      is_published: Boolean(batch.is_published),
+      syllabusJson: JSON.stringify(batch.syllabus || [], null, 2),
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveBatch = async (e) => {
+    e.preventDefault();
+    let parsedSyllabus = [];
+    try {
+      parsedSyllabus = JSON.parse(batchForm.syllabusJson || '[]');
+      if (!Array.isArray(parsedSyllabus)) throw new Error('Syllabus must be a JSON array.');
+    } catch (err) {
+      showToast(`Invalid Syllabus JSON: ${err.message}`, 'error');
+      return;
+    }
+
+    const generatedSlug =
+      batchForm.slug.trim() ||
+      batchForm.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '');
+
+    const payload = {
+      title: batchForm.title.trim(),
+      slug: generatedSlug,
+      short_description: batchForm.short_description.trim(),
+      full_description: batchForm.full_description.trim(),
+      price_inr: Number(batchForm.price_inr) || 0,
+      thumbnail_url: batchForm.thumbnail_url.trim() || null,
+      schedule_text: batchForm.schedule_text.trim() || null,
+      is_published: Boolean(batchForm.is_published),
+      syllabus: parsedSyllabus,
+    };
+
+    setSavingBatch(true);
+    try {
+      if (batchForm.id) {
+        const { error } = await supabase
+          .from('batches')
+          .update(payload)
+          .eq('id', batchForm.id);
+        if (error) throw error;
+        showToast('Batch updated successfully.', 'success');
+      } else {
+        const { error } = await supabase.from('batches').insert(payload);
+        if (error) throw error;
+        showToast('New batch created successfully.', 'success');
+      }
+      setBatchForm(EMPTY_BATCH_FORM);
+      await loadAllAdminData();
+    } catch (err) {
+      showToast(err.message || 'Could not save batch.', 'error');
+    } finally {
+      setSavingBatch(false);
+    }
+  };
+
+  const handleSaveStreamSecret = async (batchId) => {
+    const draft = secretsByBatch[batchId] || { youtube_live_id: '', is_live_now: false };
+    const cleanId = extractYoutubeId(draft.youtube_live_id);
+
+    if (cleanId && cleanId.length !== 11) {
+      showToast(
+        'Please enter a valid 11-character YouTube Video ID (or paste a full YouTube link).',
+        'error'
+      );
+      return;
+    }
+
+    const { error } = await supabase.from('batch_secrets').upsert(
+      {
+        batch_id: batchId,
+        youtube_live_id: cleanId || null,
+        is_live_now: Boolean(draft.is_live_now),
+      },
+      { onConflict: 'batch_id' }
+    );
+
+    if (error) {
+      showToast(error.message || 'Failed to update live class stream.', 'error');
+    } else {
+      setSecretsByBatch((prev) => ({
+        ...prev,
+        [batchId]: { youtube_live_id: cleanId, is_live_now: Boolean(draft.is_live_now) },
+      }));
+      showToast('Live stream settings saved.', 'success');
+    }
+  };
+
+  const handleCreatePost = async (e) => {
+    e.preventDefault();
+    if (!selectedBatchId || !postTitle.trim() || !postContent.trim()) return;
+
+    setSavingPost(true);
+    const { data, error } = await supabase
+      .from('announcements_and_notes')
+      .insert({
+        batch_id: selectedBatchId,
+        type: postType,
+        title: postTitle.trim(),
+        content: postContent.trim(),
+      })
+      .select()
+      .single();
+
+    if (error) {
+      showToast(error.message || 'Could not publish update.', 'error');
+    } else {
+      setBatchPosts((prev) => [data, ...prev]);
+      setPostTitle('');
+      setPostContent('');
+      showToast(
+        postType === 'announcement' ? 'Announcement posted to classroom.' : 'PDF note published.',
+        'success'
+      );
+    }
+    setSavingPost(false);
+  };
+
+  const handleDeletePost = async (postId) => {
+    const { error } = await supabase.from('announcements_and_notes').delete().eq('id', postId);
+    if (!error) {
+      setBatchPosts((prev) => prev.filter((p) => p.id !== postId));
+      showToast('Item removed.', 'info');
+    }
+  };
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+        <div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#4F46E5]">
+            <ShieldCheck className="w-4 h-4" />
+            Admin Console
+          </span>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F172A]">
+            Payments &amp; Live Batch Manager
+          </h1>
+        </div>
+        <button
+          type="button"
+          onClick={loadAllAdminData}
+          className="self-start sm:self-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          Reload Data
+        </button>
+      </div>
+
+      {/* Main Section Tabs */}
+      <div className="flex gap-2 border-b border-slate-200 mb-6">
+        <button
+          type="button"
+          onClick={() => setActiveTab('payments')}
+          className={`px-4 py-2.5 text-sm font-bold border-b-2 transition ${
+            activeTab === 'payments'
+              ? 'border-[#4F46E5] text-[#4F46E5]'
+              : 'border-transparent text-slate-500 hover:text-[#0F172A]'
+          }`}
+        >
+          Pending Payments Queue
+          {pendingCount > 0 && (
+            <span className="ml-2 px-2 py-0.5 rounded-full text-xs bg-amber-100 text-amber-800">
+              {pendingCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('batches')}
+          className={`px-4 py-2.5 text-sm font-bold border-b-2 transition ${
+            activeTab === 'batches'
+              ? 'border-[#4F46E5] text-[#4F46E5]'
+              : 'border-transparent text-slate-500 hover:text-[#0F172A]'
+          }`}
+        >
+          Batch &amp; Live Class Manager
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="min-h-[40vh] flex items-center justify-center">
+          <Loader2 className="w-8 h-8 animate-spin text-[#4F46E5]" />
+        </div>
+      ) : activeTab === 'payments' ? (
+        /* ==================== TAB 1: PENDING PAYMENTS QUEUE ==================== */
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col md:flex-row gap-3 md:items-center justify-between">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by UTR, student name, email, phone, or batch…"
+                className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-300 bg-[#F8FAFC] focus:bg-white focus:border-[#4F46E5] outline-none text-sm"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {['pending', 'approved', 'rejected', 'all'].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize transition ${
+                    statusFilter === st
+                      ? 'bg-[#4F46E5] text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredEnrollments.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-500">
+              No enrollment records match the current filter.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#F8FAFC] border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-4 font-bold">Student</th>
+                    <th className="py-3 px-4 font-bold">Batch &amp; Fee</th>
+                    <th className="py-3 px-4 font-bold">UTR Number</th>
+                    <th className="py-3 px-4 font-bold">Timestamp</th>
+                    <th className="py-3 px-4 font-bold">Status</th>
+                    <th className="py-3 px-4 font-bold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filteredEnrollments.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50/70">
+                      <td className="py-3.5 px-4">
+                        <p className="font-bold text-[#0F172A]">
+                          {row.profiles?.full_name || 'Unknown'}
+                        </p>
+                        <p className="text-xs text-slate-500">{row.profiles?.email}</p>
+                        <p className="text-xs font-mono text-slate-600">{row.profiles?.phone}</p>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <p className="font-semibold text-[#0F172A] max-w-[220px] truncate">
+                          {row.batches?.title}
+                        </p>
+                        <p className="text-xs font-bold text-[#4F46E5]">
+                          {formatInr(row.amount_paid)}
+                        </p>
+                      </td>
+                      <td className="py-3.5 px-4 font-mono font-bold text-[#0F172A]">
+                        {row.utr_number}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap">
+                        {new Date(row.created_at).toLocaleString('en-IN', {
+                          day: 'numeric',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span
+                          className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold capitalize ${
+                            row.status === 'approved'
+                              ? 'bg-emerald-50 text-[#10B981] border border-emerald-200'
+                              : row.status === 'pending'
+                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                              : 'bg-rose-50 text-rose-700 border border-rose-200'
+                          }`}
+                        >
+                          {row.status}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={updatingId === row.id || row.status === 'approved'}
+                            onClick={() => handleUpdateEnrollmentStatus(row.id, 'approved')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-[#10B981] hover:bg-emerald-600 disabled:opacity-40 transition"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={updatingId === row.id || row.status === 'rejected'}
+                            onClick={() => handleUpdateEnrollmentStatus(row.id, 'rejected')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 disabled:opacity-40 transition"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            Reject
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* ==================== TAB 2: BATCH & LIVE CLASS MANAGER ==================== */
+        <div className="space-y-8">
+          {/* Live Stream Control Center per Batch */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm">
+            <h2 className="text-lg font-extrabold text-[#0F172A] mb-1">
+              Live Stream Control (YouTube Live ID &amp; LIVE NOW Toggle)
+            </h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Paste an 11-character YouTube video ID or any YouTube Live URL. Stored privately in{' '}
+              <code>batch_secrets</code> (visible only to approved students).
+            </p>
+
+            <div className="space-y-3">
+              {batches.map((b) => {
+                const secret = secretsByBatch[b.id] || {
+                  youtube_live_id: '',
+                  is_live_now: false,
+                };
+                return (
+                  <div
+                    key={b.id}
+                    className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] flex flex-col lg:flex-row lg:items-center gap-3 justify-between"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p className="font-bold text-sm text-[#0F172A] truncate">{b.title}</p>
+                        {secret.is_live_now && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#10B981] text-white">
+                            LIVE NOW
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        {formatInr(b.price_inr)} • /{b.slug}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={secret.youtube_live_id}
+                        onChange={(e) =>
+                          setSecretsByBatch((prev) => ({
+                            ...prev,
+                            [b.id]: { ...secret, youtube_live_id: e.target.value },
+                          }))
+                        }
+                        placeholder="YouTube ID (11 chars) or URL"
+                        className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono w-56 outline-none focus:border-[#4F46E5]"
+                      />
+
+                      <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={secret.is_live_now}
+                          onChange={(e) =>
+                            setSecretsByBatch((prev) => ({
+                              ...prev,
+                              [b.id]: { ...secret, is_live_now: e.target.checked },
+                            }))
+                          }
+                          className="accent-[#10B981] w-4 h-4"
+                        />
+                        <Radio className="w-3.5 h-3.5 text-[#10B981]" />
+                        Live Now
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSaveStreamSecret(b.id)}
+                        className="px-3.5 py-2 rounded-lg text-xs font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA]"
+                      >
+                        Save Stream
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleEditBatch(b)}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Edit Batch
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Create / Edit Batch Form */}
+            <form
+              onSubmit={handleSaveBatch}
+              className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-extrabold text-[#0F172A]">
+                  {batchForm.id ? 'Edit Batch' : 'Create New Batch'}
+                </h2>
+                {batchForm.id && (
+                  <button
+                    type="button"
+                    onClick={() => setBatchForm(EMPTY_BATCH_FORM)}
+                    className="text-xs font-semibold text-slate-500 hover:text-rose-600"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Batch Title</label>
+                  <input
+                    type="text"
+                    required
+                    value={batchForm.title}
+                    onChange={(e) => setBatchForm({ ...batchForm, title: e.target.value })}
+                    placeholder="Lakshya JEE 2027 Live"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    URL Slug (auto if blank)
+                  </label>
+                  <input
+                    type="text"
+                    value={batchForm.slug}
+                    onChange={(e) => setBatchForm({ ...batchForm, slug: e.target.value })}
+                    placeholder="lakshya-jee-2027"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Price (INR)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={batchForm.price_inr}
+                    onChange={(e) => setBatchForm({ ...batchForm, price_inr: e.target.value })}
+                    placeholder="2999"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    Schedule Text
+                  </label>
+                  <input
+                    type="text"
+                    value={batchForm.schedule_text}
+                    onChange={(e) => setBatchForm({ ...batchForm, schedule_text: e.target.value })}
+                    placeholder="Mon–Sat • 6:00 PM IST"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  Thumbnail Image URL
+                </label>
+                <input
+                  type="url"
+                  value={batchForm.thumbnail_url}
+                  onChange={(e) => setBatchForm({ ...batchForm, thumbnail_url: e.target.value })}
+                  placeholder="https://images.unsplash.com/..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  Short Description
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={batchForm.short_description}
+                  onChange={(e) =>
+                    setBatchForm({ ...batchForm, short_description: e.target.value })
+                  }
+                  placeholder="One-line summary shown on catalog cards"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  Full Description
+                </label>
+                <textarea
+                  rows={3}
+                  value={batchForm.full_description}
+                  onChange={(e) =>
+                    setBatchForm({ ...batchForm, full_description: e.target.value })
+                  }
+                  placeholder="Detailed batch overview for the /batch/:slug page"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  Syllabus JSON (Array of &#123; module, topics[] &#125;)
+                </label>
+                <textarea
+                  rows={5}
+                  value={batchForm.syllabusJson}
+                  onChange={(e) => setBatchForm({ ...batchForm, syllabusJson: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono outline-none focus:border-[#4F46E5]"
+                />
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={batchForm.is_published}
+                  onChange={(e) => setBatchForm({ ...batchForm, is_published: e.target.checked })}
+                  className="accent-[#4F46E5] w-4 h-4"
+                />
+                Publish batch on Home catalog
+              </label>
+
+              <button
+                type="submit"
+                disabled={savingBatch}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50"
+              >
+                {savingBatch ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Plus className="w-4 h-4" />
+                )}
+                {batchForm.id ? 'Update Batch' : 'Create Batch'}
+              </button>
+            </form>
+
+            {/* Announcements & Notes Publisher */}
+            <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+              <h2 className="text-lg font-extrabold text-[#0F172A]">
+                Post Classroom Update / PDF Note
+              </h2>
+
+              <form onSubmit={handleCreatePost} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Select Batch</label>
+                  <select
+                    value={selectedBatchId}
+                    onChange={(e) => setSelectedBatchId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:border-[#4F46E5]"
+                  >
+                    {batches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPostType('announcement')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold border ${
+                      postType === 'announcement'
+                        ? 'bg-indigo-50 border-[#4F46E5] text-[#4F46E5]'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    <Bell className="w-3.5 h-3.5" />
+                    Announcement
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPostType('note')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold border ${
+                      postType === 'note'
+                        ? 'bg-indigo-50 border-[#4F46E5] text-[#4F46E5]'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    PDF Note Link
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Title</label>
+                  <input
+                    type="text"
+                    required
+                    value={postTitle}
+                    onChange={(e) => setPostTitle(e.target.value)}
+                    placeholder={
+                      postType === 'announcement'
+                        ? 'Tomorrow Class Rescheduled to 7:00 PM'
+                        : 'Lecture 04 — Electrostatics Annotated Notes PDF'
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    {postType === 'announcement'
+                      ? 'Announcement Message'
+                      : 'View-Only Google Drive PDF URL'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={postContent}
+                    onChange={(e) => setPostContent(e.target.value)}
+                    placeholder={
+                      postType === 'announcement'
+                        ? 'Write update details for enrolled students…'
+                        : 'https://drive.google.com/file/d/.../view'
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingPost || !selectedBatchId}
+                  className="w-full py-2.5 rounded-xl text-sm font-bold text-white bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50"
+                >
+                  {savingPost ? 'Publishing…' : 'Publish to Classroom'}
+                </button>
+              </form>
+
+              {/* Recent Posts for Selected Batch */}
+              <div className="pt-4 border-t border-slate-200">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400 mb-2.5">
+                  Published Items ({batchPosts.length})
+                </p>
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {batchPosts.map((post) => (
+                    <div
+                      key={post.id}
+                      className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-bold uppercase text-[#4F46E5]">
+                          {post.type}
+                        </span>
+                        <p className="text-xs font-bold text-[#0F172A] truncate">{post.title}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePost(post.id)}
+                        className="p-1 text-slate-400 hover:text-rose-600 shrink-0"
+                        aria-label="Delete item"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
