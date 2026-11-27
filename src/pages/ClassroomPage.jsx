@@ -9,7 +9,7 @@ import {
   FileText,
   Loader2,
   Lock,
-  PlayCircle2,
+  PlayCircle,
   RefreshCw,
   Video,
 } from 'lucide-react';
@@ -312,7 +312,7 @@ export default function ClassroomPage() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-[#4F46E5] border border-indigo-200">
-                            <PlayCircle2 className="w-3.5 h-3.5" />
+                            <PlayCircle className="w-3.5 h-3.5" />
                             Session {item.session_number}
                           </span>
                           <h3 className="text-sm sm:text-base font-bold text-[#0F172A]">
@@ -360,7 +360,7 @@ export default function ClassroomPage() {
                             rel="noopener noreferrer"
                             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-[#10B981] hover:bg-emerald-600 transition"
                           >
-                            <PlayCircle2 className="w-3.5 h-3.5" />
+                            <PlayCircle className="w-3.5 h-3.5" />
                             Join Live
                           </a>
                         )}
