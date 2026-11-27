@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState, useCallback, memo } from 'react';
 import {
+  Archive,
   Bell,
+  Calendar,
   Check,
   Edit3,
   FileText,
@@ -26,6 +28,8 @@ const EMPTY_BATCH_FORM = {
   thumbnail_url: '',
   schedule_text: '',
   is_published: true,
+  is_archived: false,
+  ends_at: '',
   syllabusJson: JSON.stringify(
     [
       {
@@ -275,6 +279,8 @@ export default function AdminPage() {
       thumbnail_url: batch.thumbnail_url || '',
       schedule_text: batch.schedule_text || '',
       is_published: Boolean(batch.is_published),
+      is_archived: Boolean(batch.is_archived),
+      ends_at: batch.ends_at ? new Date(batch.ends_at).toISOString().slice(0, 16) : '',
       syllabusJson: JSON.stringify(batch.syllabus || [], null, 2),
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -307,6 +313,8 @@ export default function AdminPage() {
       thumbnail_url: batchForm.thumbnail_url.trim() || null,
       schedule_text: batchForm.schedule_text.trim() || null,
       is_published: Boolean(batchForm.is_published),
+      is_archived: Boolean(batchForm.is_archived),
+      ends_at: batchForm.ends_at || null,
       syllabus: parsedSyllabus,
     };
 
@@ -362,6 +370,41 @@ export default function AdminPage() {
         [batchId]: { youtube_live_id: cleanId, is_live_now: Boolean(draft.is_live_now) },
       }));
       showToast('Live stream settings saved.', 'success');
+    }
+  };
+
+  const handleArchiveBatch = async (batchId, currentArchivedStatus) => {
+    const { error } = await supabase
+      .from('batches')
+      .update({ is_archived: !currentArchivedStatus })
+      .eq('id', batchId);
+
+    if (error) {
+      showToast(error.message || 'Failed to update archive status.', 'error');
+    } else {
+      setBatches((prev) =>
+        prev.map((b) => (b.id === batchId ? { ...b, is_archived: !currentArchivedStatus } : b))
+      );
+      showToast(
+        currentArchivedStatus ? 'Batch restored successfully.' : 'Batch archived successfully.',
+        'success'
+      );
+    }
+  };
+
+  const handleSetEndDate = async (batchId, endsAtValue) => {
+    const { error } = await supabase
+      .from('batches')
+      .update({ ends_at: endsAtValue || null })
+      .eq('id', batchId);
+
+    if (error) {
+      showToast(error.message || 'Failed to set end date.', 'error');
+    } else {
+      setBatches((prev) =>
+        prev.map((b) => (b.id === batchId ? { ...b, ends_at: endsAtValue || null } : b))
+      );
+      showToast(endsAtValue ? 'Batch end date updated.' : 'Batch end date removed.', 'success');
     }
   };
 
@@ -563,22 +606,42 @@ export default function AdminPage() {
                   youtube_live_id: '',
                   is_live_now: false,
                 };
+                const isExpired = b.ends_at && new Date(b.ends_at) < new Date();
                 return (
                   <div
                     key={b.id}
-                    className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] flex flex-col lg:flex-row lg:items-center gap-3 justify-between"
+                    className={`p-4 rounded-xl border border-slate-200 flex flex-col lg:flex-row lg:items-center gap-3 justify-between ${
+                      b.is_archived ? 'bg-slate-100 border-slate-300 opacity-60' : 'bg-[#F8FAFC]'
+                    }`}
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <p className="font-bold text-sm text-[#0F172A] truncate">{b.title}</p>
                         {secret.is_live_now && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#10B981] text-white">
                             LIVE NOW
                           </span>
                         )}
+                        {b.is_archived && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-500 text-white">
+                            ARCHIVED
+                          </span>
+                        )}
+                        {isExpired && !b.is_archived && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white">
+                            EXPIRED
+                          </span>
+                        )}
                       </div>
-                      <p className="text-xs text-slate-500">
-                        {formatInr(b.price_inr)} • /{b.slug}
+                      <p className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
+                        <span>{formatInr(b.price_inr)} • /{b.slug}</span>
+                        {b.ends_at && (
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                            isExpired ? 'bg-rose-50 text-rose-700' : 'bg-indigo-50 text-indigo-700'
+                          }`}>
+                            Ends: {new Date(b.ends_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        )}
                       </p>
                     </div>
 
@@ -628,6 +691,27 @@ export default function AdminPage() {
                         <Edit3 className="w-3.5 h-3.5" />
                         Edit Batch
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleArchiveBatch(b.id, b.is_archived)}
+                        className={`inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold ${
+                          b.is_archived
+                            ? 'text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100'
+                            : 'text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100'
+                        }`}
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                        {b.is_archived ? 'Restore' : 'Archive'}
+                      </button>
+
+                      <input
+                        type="datetime-local"
+                        value={b.ends_at ? new Date(b.ends_at).toISOString().slice(0, 16) : ''}
+                        onChange={(e) => handleSetEndDate(b.id, e.target.value)}
+                        className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs w-44 outline-none focus:border-[#4F46E5]"
+                        title="Set batch expiry date (students lose access after this)"
+                      />
                     </div>
                   </div>
                 );
@@ -706,6 +790,34 @@ export default function AdminPage() {
                     placeholder="Mon–Sat • 6:00 PM IST"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
                   />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    Batch End Date (Optional)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={batchForm.ends_at || ''}
+                    onChange={(e) => setBatchForm({ ...batchForm, ends_at: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    Archive Status
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={batchForm.is_archived}
+                      onChange={(e) => setBatchForm({ ...batchForm, is_archived: e.target.checked })}
+                      className="accent-[#4F46E5] w-4 h-4"
+                    />
+                    Archive this batch (hide from students)
+                  </label>
                 </div>
               </div>
 
@@ -803,11 +915,13 @@ export default function AdminPage() {
                     onChange={(e) => setSelectedBatchId(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:border-[#4F46E5]"
                   >
-                    {batches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.title}
-                      </option>
-                    ))}
+                    {batches
+                      .filter((b) => !b.is_archived)
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.title} {b.is_published ? '' : '(Draft)'}
+                        </option>
+                      ))}
                   </select>
                 </div>
 

@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS public.batches (
   thumbnail_url text,
   schedule_text text,
   is_published boolean NOT NULL DEFAULT true,
+  is_archived boolean NOT NULL DEFAULT false,
+  ends_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -76,6 +78,9 @@ CREATE TABLE IF NOT EXISTS public.announcements_and_notes (
 
 CREATE INDEX IF NOT EXISTS idx_batches_published_created
   ON public.batches (is_published, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_batches_ends_at
+  ON public.batches (ends_at) WHERE ends_at IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_enrollments_user_batch_status
   ON public.enrollments (user_id, batch_id, status);
@@ -204,7 +209,12 @@ DROP POLICY IF EXISTS "batches_select_published_or_admin" ON public.batches;
 CREATE POLICY "batches_select_published_or_admin"
   ON public.batches FOR SELECT
   TO anon, authenticated
-  USING (is_published = true OR public.is_admin());
+  USING (
+    is_published = true
+    AND is_archived = false
+    AND (ends_at IS NULL OR ends_at > now())
+    OR public.is_admin()
+  );
 
 DROP POLICY IF EXISTS "batches_admin_insert" ON public.batches;
 CREATE POLICY "batches_admin_insert"

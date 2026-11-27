@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   Bell,
   ExternalLink,
@@ -23,6 +24,7 @@ export default function ClassroomPage() {
   const [hasAccess, setHasAccess] = useState(false);
   const [activeTab, setActiveTab] = useState('announcement'); // 'announcement' | 'note'
   const [loading, setLoading] = useState(true);
+  const [batchExpiry, setBatchExpiry] = useState({ isExpired: false, isArchived: false, isAccessible: true });
 
   const loadClassroom = async () => {
     if (!user?.id || !batchId) return;
@@ -32,7 +34,7 @@ export default function ClassroomPage() {
     const [{ data: batchData }, { data: enr }] = await Promise.all([
       supabase
         .from('batches')
-        .select('id, slug, title, schedule_text')
+        .select('id, slug, title, schedule_text, ends_at, is_archived')
         .eq('id', batchId)
         .maybeSingle(),
       isAdmin
@@ -46,8 +48,16 @@ export default function ClassroomPage() {
     ]);
 
     setBatch(batchData || null);
-    const allowed = isAdmin || enr?.status === 'approved';
+    const isExpired = batchData?.ends_at && new Date(batchData.ends_at) < new Date();
+    const isArchived = batchData?.is_archived;
+    const isAccessible = !isExpired && !isArchived;
+    const allowed = isAdmin || (enr?.status === 'approved' && isAccessible);
     setHasAccess(allowed);
+
+    // Store expiry/archive state for UI
+    if (batchData) {
+      setBatchExpiry({ isExpired, isArchived, isAccessible });
+    }
 
     if (allowed && batchData) {
       // Fetch secrets + feed in parallel
@@ -111,6 +121,35 @@ export default function ClassroomPage() {
   }
 
   if (!hasAccess) {
+    const isExpired = batchExpiry.isExpired;
+    const isArchived = batchExpiry.isArchived;
+
+    if (isExpired || isArchived) {
+      return (
+        <div className="max-w-xl mx-auto px-4 py-16 text-center">
+          <div className="bg-white rounded-2xl border border-slate-200 p-8 shadow-sm">
+            <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center mx-auto mb-4">
+              <AlertTriangle className="w-6 h-6 text-rose-600" />
+            </div>
+            <h1 className="text-xl font-extrabold text-[#0F172A]">
+              {isExpired ? 'Batch Expired' : 'Batch Archived'}
+            </h1>
+            <p className="text-sm text-slate-600 mt-2">
+              This batch has {isExpired ? 'ended' : 'been archived'} and is no longer accessible.
+              {isExpired && ' Your access period has ended.'}
+            </p>
+            <Link
+              to="/dashboard"
+              className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA]"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back to My Classroom
+            </Link>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center">
         <div className="bg-white rounded-2xl border border-slate-200 p-8 shadow-sm">
@@ -144,9 +183,26 @@ export default function ClassroomPage() {
   const announcements = feed.filter((item) => item.type === 'announcement');
   const notes = feed.filter((item) => item.type === 'note');
   const visibleItems = activeTab === 'announcement' ? announcements : notes;
+  const { isExpired, isArchived } = batchExpiry;
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+      {(isExpired || isArchived) && (
+        <div className="mb-4 p-4 rounded-xl bg-rose-50 border border-rose-200 flex items-center gap-3">
+          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+          <div>
+            <p className="text-sm font-bold text-rose-800">
+              {isExpired ? 'This batch has expired' : 'This batch has been archived'}
+            </p>
+            <p className="text-xs text-rose-600 mt-0.5">
+              {isExpired
+                ? 'Your access period has ended. Contact support if you believe this is an error.'
+                : 'This batch is no longer active. You can still view past announcements and notes below.'}
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="flex items-center justify-between gap-2 mb-4">
         <Link
           to="/dashboard"

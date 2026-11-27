@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Calendar,
@@ -69,6 +70,16 @@ export default function BatchDetailPage() {
 
   const handleEnrollClick = () => {
     if (!batch) return;
+
+    const isExpired = batch.ends_at && new Date(batch.ends_at) < new Date();
+    const isArchived = batch.is_archived;
+    const isAccessible = !isExpired && !isArchived;
+
+    if (!isAccessible) {
+      // Batch is expired or archived - do nothing (button is disabled)
+      return;
+    }
+
     if (enrollment?.status === 'approved') {
       navigate(`/classroom/${batch.id}`);
       return;
@@ -112,15 +123,25 @@ export default function BatchDetailPage() {
 
   const syllabusList = Array.isArray(batch.syllabus) ? batch.syllabus : [];
 
+  const isExpired = batch.ends_at && new Date(batch.ends_at) < new Date();
+  const isArchived = batch.is_archived;
+  const isAccessible = !isExpired && !isArchived;
+
   const ctaLabel =
-    enrollment?.status === 'approved'
+    !isAccessible
+      ? isExpired
+        ? 'Batch Expired — No Longer Available'
+        : 'Batch Archived — No Longer Available'
+      : enrollment?.status === 'approved'
       ? 'Access Live Classroom'
       : enrollment?.status === 'pending'
       ? 'Verifying UTR — View Status'
       : 'Enroll Now';
 
   const ctaColor =
-    enrollment?.status === 'approved'
+    !isAccessible
+      ? 'bg-slate-400 cursor-not-allowed'
+      : enrollment?.status === 'approved'
       ? 'bg-[#10B981] hover:bg-emerald-600'
       : enrollment?.status === 'pending'
       ? 'bg-amber-500 hover:bg-amber-600'
@@ -159,6 +180,17 @@ export default function BatchDetailPage() {
                     Verifying UTR
                   </span>
                 )}
+                {isExpired && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Expired
+                  </span>
+                )}
+                {isArchived && !isExpired && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                    Archived
+                  </span>
+                )}
               </div>
 
               <h1 className="text-2xl sm:text-4xl font-extrabold text-[#0F172A] leading-tight">
@@ -172,6 +204,26 @@ export default function BatchDetailPage() {
                 <div className="mt-5 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-sm font-semibold text-[#0F172A]">
                   <Calendar className="w-4 h-4 text-[#4F46E5]" />
                   {batch.schedule_text}
+                </div>
+              )}
+
+              {batch.ends_at && (
+                <div className="mt-3 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border ${
+                  isExpired ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                }">
+                  <Calendar className="w-4 h-4" />
+                  <span className="text-sm font-semibold">
+                    {isExpired ? 'Batch Ended' : 'Access Until'}
+                    {' '}
+                    {new Date(batch.ends_at).toLocaleString('en-IN', {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                  {isExpired && <AlertTriangle className="w-4 h-4" />}
                 </div>
               )}
 
@@ -343,26 +395,38 @@ export default function BatchDetailPage() {
       </section>
 
       {/* Sticky Bottom Enroll Bar (Mobile-First) */}
-      <div className="fixed bottom-0 inset-x-0 z-30 md:hidden bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-[0_-6px_24px_rgba(15,23,42,0.08)]">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-              Batch Fee
-            </span>
-            <span className="text-lg font-extrabold text-[#0F172A]">
-              {formatInr(batch.price_inr)}
+      {!isArchived && !isExpired && (
+        <div className="fixed bottom-0 inset-x-0 z-30 md:hidden bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-[0_-6px_24px_rgba(15,23,42,0.08)]">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                Batch Fee
+              </span>
+              <span className="text-lg font-extrabold text-[#0F172A]">
+                {formatInr(batch.price_inr)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleEnrollClick}
+              className={`flex-1 max-w-[230px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold text-white shadow-sm transition ${ctaColor}`}
+            >
+              {ctaLabel}
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(isExpired || isArchived) && (
+        <div className="fixed bottom-0 inset-x-0 z-30 md:hidden bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-[0_-6px_24px_rgba(15,23,42,0.08)]">
+          <div className="flex items-center justify-center gap-3">
+            <span className="text-sm font-semibold text-rose-600">
+              {isExpired ? 'This batch has expired' : 'This batch has been archived'}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={handleEnrollClick}
-            className={`flex-1 max-w-[230px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold text-white shadow-sm transition ${ctaColor}`}
-          >
-            {ctaLabel}
-            <ArrowRight className="w-4 h-4" />
-          </button>
         </div>
-      </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Calendar,
@@ -101,10 +102,14 @@ export default function DashboardPage() {
             const batch = item.batches;
             if (!batch) return null;
 
+            const isExpired = batch.ends_at && new Date(batch.ends_at) < new Date();
+            const isArchived = batch.is_archived;
+            const isAccessible = !isExpired && !isArchived;
+
             return (
               <div
                 key={item.id}
-                className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm flex flex-col"
+                className={`bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm flex flex-col ${isAccessible ? '' : 'opacity-60'}`}
               >
                 <div className="relative aspect-video bg-slate-100">
                   {batch.thumbnail_url ? (
@@ -119,24 +124,38 @@ export default function DashboardPage() {
                     </div>
                   )}
 
-                  {item.status === 'approved' && (
-                    <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-[#10B981] text-white shadow">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Enrolled
-                    </span>
-                  )}
-                  {item.status === 'pending' && (
-                    <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500 text-white shadow">
-                      <Clock className="w-3.5 h-3.5" />
-                      Verifying UTR — Usually takes 15 mins
-                    </span>
-                  )}
-                  {item.status === 'rejected' && (
-                    <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-600 text-white shadow">
-                      <XCircle className="w-3.5 h-3.5" />
-                      UTR Verification Failed
-                    </span>
-                  )}
+                  {/* Status badges top-left */}
+                  <div className="absolute top-3 left-3 flex flex-col gap-1.5">
+                    {item.status === 'approved' && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-[#10B981] text-white shadow">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Enrolled
+                      </span>
+                    )}
+                    {item.status === 'pending' && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500 text-white shadow">
+                        <Clock className="w-3.5 h-3.5" />
+                        Verifying UTR
+                      </span>
+                    )}
+                    {item.status === 'rejected' && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-600 text-white shadow">
+                        <XCircle className="w-3.5 h-3.5" />
+                        UTR Verification Failed
+                      </span>
+                    )}
+                    {isExpired && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-500 text-white shadow">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Expired
+                      </span>
+                    )}
+                    {isArchived && !isExpired && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-500 text-white shadow">
+                        Archived
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="p-5 flex-1 flex flex-col">
@@ -151,13 +170,28 @@ export default function DashboardPage() {
                     </p>
                   )}
 
+                  {batch.ends_at && (
+                    <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: isExpired ? '#dc2626' : '#4f46e5' }}>
+                      <Calendar className="w-3.5 h-3.5" />
+                      {isExpired ? 'Ended' : 'Access Until'}
+                      {' '}
+                      {new Date(batch.ends_at).toLocaleString('en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </p>
+                  )}
+
                   <div className="mt-3 text-xs text-slate-500 bg-slate-50 rounded-xl px-3 py-2 border border-slate-100 flex items-center justify-between">
                     <span>UTR: <strong className="font-mono text-slate-700">{item.utr_number}</strong></span>
                     <span className="font-bold text-slate-700">{formatInr(item.amount_paid)}</span>
                   </div>
 
                   <div className="mt-5 pt-3 border-t border-slate-100">
-                    {item.status === 'approved' && (
+                    {item.status === 'approved' && isAccessible && (
                       <Link
                         to={`/classroom/${batch.id}`}
                         className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] transition"
@@ -165,6 +199,18 @@ export default function DashboardPage() {
                         Access Classroom
                         <ArrowRight className="w-4 h-4" />
                       </Link>
+                    )}
+                    {item.status === 'approved' && !isAccessible && (
+                      <span className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-slate-400 bg-slate-100 border border-slate-200 cursor-not-allowed">
+                        {isExpired ? (
+                          <>
+                            <AlertTriangle className="w-4 h-4" />
+                            Batch Expired — Access Ended
+                          </>
+                        ) : (
+                          'Batch Archived — Access Ended'
+                        )}
+                      </span>
                     )}
 
                     {item.status === 'pending' && (
