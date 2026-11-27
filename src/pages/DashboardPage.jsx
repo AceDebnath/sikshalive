@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -17,7 +18,9 @@ import { useAuth } from '../context/AuthContext';
 export default function DashboardPage() {
   const { user, profile } = useAuth();
   const [enrollments, setEnrollments] = useState([]);
+  const [certificates, setCertificates] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadingCerts, setLoadingCerts] = useState(true);
 
   const loadEnrollments = async () => {
     if (!user?.id) return;
@@ -38,7 +41,9 @@ export default function DashboardPage() {
           title,
           short_description,
           thumbnail_url,
-          schedule_text
+          schedule_text,
+          ends_at,
+          is_archived
         )
       `
       )
@@ -51,8 +56,38 @@ export default function DashboardPage() {
     setLoading(false);
   };
 
+  const loadCertificates = async () => {
+    if (!user?.id) return;
+    setLoadingCerts(true);
+    const { data, error } = await supabase
+      .from('certificates')
+      .select(
+        `
+        id,
+        certificate_number,
+        issued_at,
+        pdf_url,
+        verified,
+        criteria_json,
+        batches (
+          id,
+          title,
+          thumbnail_url
+        )
+      `
+      )
+      .eq('user_id', user.id)
+      .order('issued_at', { ascending: false });
+
+    if (!error) {
+      setCertificates(data || []);
+    }
+    setLoadingCerts(false);
+  };
+
   useEffect(() => {
     loadEnrollments();
+    loadCertificates();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
 
@@ -233,6 +268,82 @@ export default function DashboardPage() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Certificates Section */}
+      {!loadingCerts && certificates.length > 0 && (
+        <div className="mt-10">
+          <h2 className="text-xl font-extrabold text-[#0F172A] mb-4 flex items-center gap-2">
+            <Award className="w-5 h-5 text-amber-500" />
+            Your Certificates
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {certificates.map((cert) => {
+              const batch = cert.batches;
+              return (
+                <div key={cert.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+                  <div className="relative aspect-video bg-gradient-to-br from-amber-500 to-orange-500 flex items-center justify-center">
+                    <Award className="w-16 h-16 text-white/30" />
+                    {batch?.thumbnail_url && (
+                      <img
+                        src={batch.thumbnail_url}
+                        alt={batch.title}
+                        className="absolute inset-0 w-full h-full object-cover opacity-20"
+                      />
+                    )}
+                  </div>
+                  <div className="p-5 flex-1 flex flex-col">
+                    <h3 className="text-lg font-extrabold text-[#0F172A]">
+                      {batch?.title || 'Course Completion'}
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-500 font-mono">
+                      Certificate ID: {cert.certificate_number}
+                    </p>
+                    <p className="mt-2 text-xs text-slate-500">
+                      Issued: {new Date(cert.issued_at).toLocaleString('en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </p>
+                    {cert.criteria_json && (
+                      <p className="mt-2 text-xs text-slate-600 line-clamp-2">
+                        {JSON.stringify(cert.criteria_json)}
+                      </p>
+                    )}
+                    <div className="mt-5 pt-3 border-t border-slate-100 flex flex-wrap gap-2">
+                      {cert.pdf_url && (
+                        <a
+                          href={cert.pdf_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] transition"
+                        >
+                          <Award className="w-3.5 h-3.5" />
+                          Download PDF
+                        </a>
+                      )}
+                      <button
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100"
+                        onClick={() => navigator.clipboard.writeText(cert.certificate_number)}
+                      >
+                        Copy Certificate ID
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {!loadingCerts && certificates.length === 0 && !loading && enrollments.length > 0 && (
+        <div className="mt-10 text-center">
+          <Award className="w-12 h-12 text-slate-300 mx-auto mb-3" />
+          <p className="text-sm text-slate-600">No certificates earned yet.</p>
+          <p className="text-xs text-slate-500 mt-1">Complete a batch with approved enrollment to earn your certificate.</p>
         </div>
       )}
     </div>

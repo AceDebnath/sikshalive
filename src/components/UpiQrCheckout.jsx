@@ -70,8 +70,8 @@ export default function UpiQrCheckout({ batch, user, existingEnrollment, onSucce
     setErrorMsg('');
 
     const cleanUtr = utr.replace(/\s+/g, '').toUpperCase();
-    if (!/^\d{12}$/.test(cleanUtr)) {
-      setErrorMsg('Please enter a valid 12-digit UPI UTR / Reference Number (digits only).');
+    if (!/^[A-Z0-9]{10,22}$/.test(cleanUtr)) {
+      setErrorMsg('Please enter a valid 10-22 character UPI UTR / Reference Number (alphanumeric).');
       return;
     }
 
@@ -229,19 +229,19 @@ export default function UpiQrCheckout({ batch, user, existingEnrollment, onSucce
             <input
               id="utr-input"
               type="text"
-              inputMode="numeric"
-              maxLength={12}
+              inputMode="text"
+              maxLength={22}
               value={utr}
               onChange={(e) => {
                 setErrorMsg('');
-                setUtr(e.target.value.replace(/\D/g, '').slice(0, 12));
+                setUtr(e.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 22).toUpperCase());
               }}
-              placeholder="e.g. 432918273645"
+              placeholder="e.g. 432918273645 or AXI2345678901"
               required
               className="w-full px-4 py-3 rounded-xl border border-slate-300 bg-[#F8FAFC] focus:bg-white focus:border-[#4F46E5] focus:ring-2 focus:ring-indigo-100 outline-none font-mono text-base tracking-widest text-[#0F172A] transition"
             />
             <p className="mt-1.5 text-xs text-slate-500">
-              {utr.length}/12 digits entered • Each UTR can only be used once.
+              {utr.length}/22 chars entered • 10-22 alphanumeric • Each UTR can only be used once.
             </p>
           </div>
 
@@ -265,7 +265,7 @@ export default function UpiQrCheckout({ batch, user, existingEnrollment, onSucce
 
           <button
             type="submit"
-            disabled={submitting || utr.length !== 12}
+            disabled={submitting || utr.length < 10 || utr.length > 22}
             className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl text-sm font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition"
           >
             {submitting ? (

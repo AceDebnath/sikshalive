@@ -4,11 +4,14 @@ import {
   AlertTriangle,
   ArrowLeft,
   Bell,
+  Calendar,
   ExternalLink,
   FileText,
   Loader2,
   Lock,
+  PlayCircle2,
   RefreshCw,
+  Video,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
@@ -21,8 +24,9 @@ export default function ClassroomPage() {
   const [batch, setBatch] = useState(null);
   const [secrets, setSecrets] = useState(null);
   const [feed, setFeed] = useState([]);
+  const [sessions, setSessions] = useState([]);
   const [hasAccess, setHasAccess] = useState(false);
-  const [activeTab, setActiveTab] = useState('announcement'); // 'announcement' | 'note'
+  const [activeTab, setActiveTab] = useState('announcement'); // 'announcement' | 'note' | 'session'
   const [loading, setLoading] = useState(true);
   const [batchExpiry, setBatchExpiry] = useState({ isExpired: false, isArchived: false, isAccessible: true });
 
@@ -60,8 +64,8 @@ export default function ClassroomPage() {
     }
 
     if (allowed && batchData) {
-      // Fetch secrets + feed in parallel
-      const [{ data: secretData }, { data: feedData }] = await Promise.all([
+      // Fetch secrets + feed + sessions in parallel
+      const [{ data: secretData }, { data: feedData }, { data: sessionsData }] = await Promise.all([
         supabase
           .from('batch_secrets')
           .select('youtube_live_id, is_live_now')
@@ -72,10 +76,16 @@ export default function ClassroomPage() {
           .select('id, type, title, content, created_at')
           .eq('batch_id', batchId)
           .order('created_at', { ascending: false }),
+        supabase
+          .from('lecture_sessions')
+          .select('id, title, description, session_number, scheduled_at, duration_minutes, youtube_live_id, youtube_recording_id, status, pdf_notes_url')
+          .eq('batch_id', batchId)
+          .order('session_number', { ascending: true }),
       ]);
 
       setSecrets(secretData || null);
       setFeed(feedData || []);
+      setSessions(sessionsData || []);
     }
 
     setLoading(false);
@@ -87,10 +97,10 @@ export default function ClassroomPage() {
   }, [batchId, user?.id, isAdmin]);
 
   // Lightweight periodic Single-Device Session Lock check while watching live class
-  // Runs every 5 min (instead of 3 min) with jitter
+  // Jittered ~3 min interval (README: 3 min jittered) to stay under Supabase Realtime caps
   useEffect(() => {
     if (!user?.id) return;
-    const intervalMs = 300000 + Math.floor(Math.random() * 30000); // 5-5.5 min
+    const intervalMs = 180000 + Math.floor(Math.random() * 30000); // 3-3.5 min
     const timer = setInterval(() => {
       verifySessionLock(user.id);
     }, intervalMs);
@@ -182,7 +192,7 @@ export default function ClassroomPage() {
 
   const announcements = feed.filter((item) => item.type === 'announcement');
   const notes = feed.filter((item) => item.type === 'note');
-  const visibleItems = activeTab === 'announcement' ? announcements : notes;
+  const visibleItems = activeTab === 'announcement' ? announcements : activeTab === 'note' ? notes : sessions;
   const { isExpired, isArchived } = batchExpiry;
 
   return (
@@ -232,7 +242,7 @@ export default function ClassroomPage() {
 
       {/* Built-in Classroom Feed (Replaces WhatsApp Groups) */}
       <div className="mt-6 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="grid grid-cols-2 border-b border-slate-200 bg-[#F8FAFC]">
+        <div className="grid grid-cols-3 border-b border-slate-200 bg-[#F8FAFC]">
           <button
             type="button"
             onClick={() => setActiveTab('announcement')}
@@ -243,7 +253,7 @@ export default function ClassroomPage() {
             }`}
           >
             <Bell className="w-4 h-4 shrink-0" />
-            <span>Class Updates &amp; Timings ({announcements.length})</span>
+            <span>Updates ({announcements.length})</span>
           </button>
 
           <button
@@ -256,7 +266,20 @@ export default function ClassroomPage() {
             }`}
           >
             <FileText className="w-4 h-4 shrink-0" />
-            <span>Study Notes (PDFs) ({notes.length})</span>
+            <span>Notes ({notes.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('session')}
+            className={`flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold border-b-2 transition ${
+              activeTab === 'session'
+                ? 'border-[#4F46E5] text-[#4F46E5] bg-white'
+                : 'border-transparent text-slate-600 hover:text-[#0F172A]'
+            }`}
+          >
+            <Video className="w-4 h-4 shrink-0" />
+            <span>Sessions ({sessions.length})</span>
           </button>
         </div>
 
@@ -266,58 +289,152 @@ export default function ClassroomPage() {
               <p className="text-sm font-semibold text-slate-700">
                 {activeTab === 'announcement'
                   ? 'No class updates posted yet.'
-                  : 'No study notes uploaded yet.'}
+                  : activeTab === 'note'
+                  ? 'No study notes uploaded yet.'
+                  : 'No lecture sessions scheduled yet.'}
               </p>
               <p className="text-xs mt-1">
-                All official timings and class PDFs are posted directly here by your educator.
+                {activeTab === 'session'
+                  ? 'Your educator will add the daily class schedule here.'
+                  : 'All official timings and class PDFs are posted directly here by your educator.'}
               </p>
             </div>
           ) : (
             <div className="space-y-3">
-              {visibleItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-sm sm:text-base font-bold text-[#0F172A]">
-                        {item.title}
-                      </h3>
-                      <span className="text-[11px] text-slate-400 font-medium">
-                        {new Date(item.created_at).toLocaleString('en-IN', {
-                          day: 'numeric',
-                          month: 'short',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
+              {visibleItems.map((item) => {
+                const isSession = item.session_number !== undefined;
+                if (isSession) {
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-[#4F46E5] border border-indigo-200">
+                            <PlayCircle2 className="w-3.5 h-3.5" />
+                            Session {item.session_number}
+                          </span>
+                          <h3 className="text-sm sm:text-base font-bold text-[#0F172A]">
+                            {item.title}
+                          </h3>
+                          <span className="text-[11px] text-slate-400 font-medium">
+                            {item.scheduled_at ? new Date(item.scheduled_at).toLocaleString('en-IN', {
+                              day: 'numeric',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            }) : 'TBD'}
+                          </span>
+                        </div>
+
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            item.status === 'live' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
+                            item.status === 'completed' ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' :
+                            item.status === 'cancelled' ? 'bg-rose-50 text-rose-700 border border-rose-200' :
+                            'bg-amber-50 text-amber-700 border border-amber-200'
+                          }`}>
+                            {item.status}
+                          </span>
+                          {item.duration_minutes && (
+                            <span className="text-slate-500 flex items-center gap-1">
+                              <Calendar className="w-3 h-3" />
+                              {item.duration_minutes} min
+                            </span>
+                          )}
+                        </div>
+
+                        {item.description && (
+                          <p className="mt-1.5 text-sm text-slate-700 whitespace-pre-line">
+                            {item.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {item.youtube_live_id && item.status === 'live' && (
+                          <a
+                            href={`https://www.youtube.com/watch?v=${item.youtube_live_id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-[#10B981] hover:bg-emerald-600 transition"
+                          >
+                            <PlayCircle2 className="w-3.5 h-3.5" />
+                            Join Live
+                          </a>
+                        )}
+                        {item.youtube_recording_id && (
+                          <a
+                            href={`https://www.youtube.com/watch?v=${item.youtube_recording_id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 transition"
+                          >
+                            <Video className="w-3.5 h-3.5" />
+                            Watch Recording
+                          </a>
+                        )}
+                        {item.pdf_notes_url && (
+                          <a
+                            href={item.pdf_notes_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] transition"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            PDF Notes
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={item.id}
+                    className="p-4 rounded-xl border border-slate-200 bg-[#F8FAFC] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-sm sm:text-base font-bold text-[#0F172A]">
+                          {item.title}
+                        </h3>
+                        <span className="text-[11px] text-slate-400 font-medium">
+                          {new Date(item.created_at).toLocaleString('en-IN', {
+                            day: 'numeric',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+
+                      {item.type === 'announcement' ? (
+                        <p className="mt-1.5 text-sm text-slate-700 whitespace-pre-line">
+                          {item.content}
+                        </p>
+                      ) : (
+                        <p className="mt-1 text-xs text-slate-500">
+                          View-only study material PDF
+                        </p>
+                      )}
                     </div>
 
-                    {item.type === 'announcement' ? (
-                      <p className="mt-1.5 text-sm text-slate-700 whitespace-pre-line">
-                        {item.content}
-                      </p>
-                    ) : (
-                      <p className="mt-1 text-xs text-slate-500">
-                        View-only study material PDF
-                      </p>
+                    {item.type === 'note' && (
+                      <a
+                        href={item.content}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] shrink-0 transition"
+                      >
+                        Open PDF
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
                     )}
                   </div>
-
-                  {item.type === 'note' && (
-                    <a
-                      href={item.content}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] shrink-0 transition"
-                    >
-                      Open PDF
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

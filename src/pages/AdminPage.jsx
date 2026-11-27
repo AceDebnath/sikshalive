@@ -4,6 +4,10 @@ import {
   Bell,
   Calendar,
   Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
   Edit3,
   FileText,
   Loader2,
@@ -13,6 +17,8 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  TrendingUp,
+  Users,
   X,
 } from 'lucide-react';
 import { supabase, formatInr, extractYoutubeId } from '../lib/supabase';
@@ -42,9 +48,22 @@ const EMPTY_BATCH_FORM = {
   ),
 };
 
+const EMPTY_SESSION_FORM = {
+  id: null,
+  title: '',
+  description: '',
+  session_number: 1,
+  scheduled_at: new Date(Date.now() + 86400000).toISOString().slice(0, 16), // Tomorrow
+  duration_minutes: 180,
+  youtube_live_id: '',
+  youtube_recording_id: '',
+  status: 'upcoming',
+  pdf_notes_url: '',
+};
+
 export default function AdminPage() {
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState('payments'); // 'payments' | 'batches'
+  const [activeTab, setActiveTab] = useState('payments'); // 'payments' | 'batches' | 'sessions'
   const [loading, setLoading] = useState(true);
 
   // Payment Queue State
@@ -69,6 +88,32 @@ export default function AdminPage() {
   const [postContent, setPostContent] = useState('');
   const [savingPost, setSavingPost] = useState(false);
   const [batchPosts, setBatchPosts] = useState([]);
+
+  // Lecture Sessions Manager State
+  const [sessionsBatchId, setSessionsBatchId] = useState('');
+  const [sessions, setSessions] = useState([]);
+  const [sessionForm, setSessionForm] = useState({ ...EMPTY_SESSION_FORM });
+  const [savingSession, setSavingSession] = useState(false);
+  const [bulkCreateModal, setBulkCreateModal] = useState(false);
+  const [bulkForm, setBulkForm] = useState({
+    start_date: new Date().toISOString().slice(0, 10),
+    days_of_week: [1, 2, 3, 4, 5, 6], // Mon-Sat
+    start_time: '18:00',
+    duration_minutes: 180,
+    count: 24,
+    title_prefix: 'Session',
+  });
+
+  // Analytics State
+  const [analytics, setAnalytics] = useState({
+    totalStudents: 0,
+    totalEnrollments: 0,
+    pendingVerifications: 0,
+    approvedEnrollments: 0,
+    rejectedEnrollments: 0,
+    totalRevenue: 0,
+    activeBatches: 0,
+  });
 
   const loadEnrollments = async (pageNum = 0, append = false) => {
     const from = pageNum * PAGE_SIZE;
@@ -130,9 +175,41 @@ export default function AdminPage() {
     }
   };
 
+  const loadAnalytics = async () => {
+    const [
+      { count: totalStudents },
+      { count: totalEnrollments },
+      { count: pendingVerifications },
+      { count: approvedEnrollments },
+      { count: rejectedEnrollments },
+      { data: revenueData },
+      { count: activeBatches },
+    ] = await Promise.all([
+      supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'student'),
+      supabase.from('enrollments').select('*', { count: 'exact', head: true }),
+      supabase.from('enrollments').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
+      supabase.from('enrollments').select('*', { count: 'exact', head: true }).eq('status', 'approved'),
+      supabase.from('enrollments').select('*', { count: 'exact', head: true }).eq('status', 'rejected'),
+      supabase.from('enrollments').select('amount_paid').eq('status', 'approved'),
+      supabase.from('batches').select('*', { count: 'exact', head: true }).eq('is_published', true).eq('is_archived', false),
+    ]);
+
+    const totalRevenue = revenueData?.reduce((sum, e) => sum + (e.amount_paid || 0), 0) || 0;
+
+    setAnalytics({
+      totalStudents: totalStudents || 0,
+      totalEnrollments: totalEnrollments || 0,
+      pendingVerifications: pendingVerifications || 0,
+      approvedEnrollments: approvedEnrollments || 0,
+      rejectedEnrollments: rejectedEnrollments || 0,
+      totalRevenue,
+      activeBatches: activeBatches || 0,
+    });
+  };
+
   const loadAllAdminData = async () => {
     setLoading(true);
-    await Promise.all([loadEnrollments(0, false), loadBatchesAndSecrets()]);
+    await Promise.all([loadEnrollments(0, false), loadBatchesAndSecrets(), loadAnalytics()]);
     setPage(0);
     setLoading(false);
   };
@@ -141,6 +218,24 @@ export default function AdminPage() {
     loadAllAdminData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const loadSessions = async () => {
+    if (!sessionsBatchId) {
+      setSessions([]);
+      return;
+    }
+    const { data, error } = await supabase
+      .from('lecture_sessions')
+      .select('*')
+      .eq('batch_id', sessionsBatchId)
+      .order('session_number', { ascending: true });
+
+    if (error) {
+      showToast(error.message, 'error');
+    } else {
+      setSessions(data || []);
+    }
+  };
 
   useEffect(() => {
     if (!selectedBatchId) {
@@ -408,6 +503,144 @@ export default function AdminPage() {
     }
   };
 
+  const handleDeleteBatch = async (batchId) => {
+    if (!window.confirm('PERMANENTLY DELETE this batch? This cannot be undone. All enrollments, secrets, announcements, and notes will be deleted.')) {
+      return;
+    }
+    if (!window.confirm('Type "DELETE" in the next prompt to confirm.')) {
+      return;
+    }
+    const confirmText = window.prompt('Type DELETE to confirm permanent deletion:');
+    if (confirmText !== 'DELETE') {
+      showToast('Deletion cancelled.', 'info');
+      return;
+    }
+
+    const { error } = await supabase.from('batches').delete().eq('id', batchId);
+
+    if (error) {
+      showToast(error.message || 'Failed to delete batch.', 'error');
+    } else {
+      setBatches((prev) => prev.filter((b) => b.id !== batchId));
+      // Also clean up local state
+      setSecretsByBatch((prev) => {
+        const next = { ...prev };
+        delete next[batchId];
+        return next;
+      });
+      showToast('Batch permanently deleted.', 'success');
+    }
+  };
+
+  // ===== LECTURE SESSIONS HANDLERS =====
+  const handleEditSession = (session) => {
+    setSessionForm({
+      id: session.id,
+      title: session.title || '',
+      description: session.description || '',
+      session_number: session.session_number,
+      scheduled_at: session.scheduled_at ? new Date(session.scheduled_at).toISOString().slice(0, 16) : '',
+      duration_minutes: session.duration_minutes,
+      youtube_live_id: session.youtube_live_id || '',
+      youtube_recording_id: session.youtube_recording_id || '',
+      status: session.status,
+      pdf_notes_url: session.pdf_notes_url || '',
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveSession = async (e) => {
+    e.preventDefault();
+    setSavingSession(true);
+    try {
+      const payload = {
+        batch_id: sessionsBatchId,
+        title: sessionForm.title.trim(),
+        description: sessionForm.description.trim() || null,
+        session_number: Number(sessionForm.session_number),
+        scheduled_at: sessionForm.scheduled_at,
+        duration_minutes: Number(sessionForm.duration_minutes) || 180,
+        youtube_live_id: sessionForm.youtube_live_id.trim() || null,
+        youtube_recording_id: sessionForm.youtube_recording_id.trim() || null,
+        status: sessionForm.status,
+        pdf_notes_url: sessionForm.pdf_notes_url.trim() || null,
+      };
+
+      if (sessionForm.id) {
+        const { error } = await supabase
+          .from('lecture_sessions')
+          .update(payload)
+          .eq('id', sessionForm.id);
+        if (error) throw error;
+        showToast('Session updated.', 'success');
+      } else {
+        const { error } = await supabase.from('lecture_sessions').insert(payload);
+        if (error) throw error;
+        showToast('Session created.', 'success');
+      }
+      setSessionForm({ ...EMPTY_SESSION_FORM, batch_id: sessionsBatchId });
+      await loadSessions();
+    } catch (err) {
+      showToast(err.message || 'Could not save session.', 'error');
+    } finally {
+      setSavingSession(false);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId) => {
+    if (!window.confirm('Delete this session?')) return;
+    const { error } = await supabase.from('lecture_sessions').delete().eq('id', sessionId);
+    if (error) {
+      showToast(error.message, 'error');
+    } else {
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      showToast('Session deleted.', 'success');
+    }
+  };
+
+  const handleBulkCreateSessions = async (e) => {
+    e.preventDefault();
+    setBulkCreateModal(false);
+    setSavingSession(true);
+    try {
+      const { start_date, days_of_week, start_time, duration_minutes, count, title_prefix } = bulkForm;
+      const sessionsToInsert = [];
+      let currentDate = new Date(start_date);
+      let sessionNum = 1;
+      let created = 0;
+
+      while (created < count) {
+        const day = currentDate.getDay(); // 0=Sun, 1=Mon...
+        if (days_of_week.includes(day)) {
+          const scheduled = new Date(currentDate);
+          const [hh, mm] = start_time.split(':').map(Number);
+          scheduled.setHours(hh, mm, 0, 0);
+
+          sessionsToInsert.push({
+            batch_id: sessionsBatchId,
+            title: `${title_prefix} ${sessionNum}`,
+            session_number: sessionNum,
+            scheduled_at: scheduled.toISOString(),
+            duration_minutes: Number(duration_minutes),
+            status: 'upcoming',
+          });
+          sessionNum++;
+          created++;
+        }
+        currentDate.setDate(currentDate.getDate() + 1);
+      }
+
+      const { error } = await supabase.from('lecture_sessions').insert(sessionsToInsert);
+      if (error) throw error;
+      showToast(`${created} sessions created.`, 'success');
+      await loadSessions();
+    } catch (err) {
+      showToast(err.message || 'Bulk create failed.', 'error');
+    } finally {
+      setSavingSession(false);
+    }
+  };
+
   const handleCreatePost = async (e) => {
     e.preventDefault();
     if (!selectedBatchId || !postTitle.trim() || !postContent.trim()) return;
@@ -469,6 +702,28 @@ export default function AdminPage() {
         </button>
       </div>
 
+      {/* Analytics Overview Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+        {[
+          { label: 'Total Revenue', value: formatInr(analytics.totalRevenue), icon: TrendingUp, color: 'text-emerald-600', bg: 'bg-emerald-50' },
+          { label: 'Active Students', value: analytics.totalStudents, icon: Users, color: 'text-indigo-600', bg: 'bg-indigo-50' },
+          { label: 'Pending UTRs', value: analytics.pendingVerifications, icon: Clock, color: 'text-amber-600', bg: 'bg-amber-50' },
+          { label: 'Active Batches', value: analytics.activeBatches, icon: ShieldCheck, color: 'text-rose-600', bg: 'bg-rose-50' },
+        ].map((stat) => (
+          <div key={stat.label} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+            <div className="flex items-center gap-3">
+              <div className={`p-2 rounded-xl ${stat.bg}`}>
+                <stat.icon className={`w-5 h-5 ${stat.color}`} />
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{stat.label}</p>
+                <p className="text-lg font-extrabold text-[#0F172A]">{stat.value}</p>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
       {/* Main Section Tabs */}
       <div className="flex gap-2 border-b border-slate-200 mb-6">
         <button
@@ -497,6 +752,18 @@ export default function AdminPage() {
           }`}
         >
           Batch & Live Class Manager
+        </button>
+        <button
+          type="button"
+          onClick={() => { setActiveTab('sessions'); loadSessions(); }}
+          className={`px-4 py-2.5 text-sm font-bold border-b-2 transition ${
+            activeTab === 'sessions'
+              ? 'border-[#4F46E5] text-[#4F46E5]'
+              : 'border-transparent text-slate-500 hover:text-[#0F172A]'
+          }`}
+        >
+          Lecture Sessions
+          <Calendar className="w-3.5 h-3.5 ml-1" />
         </button>
       </div>
 
@@ -587,7 +854,7 @@ export default function AdminPage() {
             </>
           )}
         </div>
-      ) : (
+      ) : activeTab === 'batches' ? (
         /* ==================== TAB 2: BATCH & LIVE CLASS MANAGER ==================== */
         <div className="space-y-8">
           {/* Live Stream Control Center per Batch */}
@@ -634,7 +901,7 @@ export default function AdminPage() {
                         )}
                       </div>
                       <p className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
-                        <span>{formatInr(b.price_inr)} • /{b.slug}</span>
+                        <span>{formatInr(b.price_inr)} &#8226; /{b.slug}</span>
                         {b.ends_at && (
                           <span className={`px-2 py-0.5 rounded text-[10px] font-medium ${
                             isExpired ? 'bg-rose-50 text-rose-700' : 'bg-indigo-50 text-indigo-700'
@@ -703,6 +970,15 @@ export default function AdminPage() {
                       >
                         <Archive className="w-3.5 h-3.5" />
                         {b.is_archived ? 'Restore' : 'Archive'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBatch(b.id)}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 hover:bg-rose-100"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete
                       </button>
 
                       <input
@@ -787,7 +1063,7 @@ export default function AdminPage() {
                     type="text"
                     value={batchForm.schedule_text}
                     onChange={(e) => setBatchForm({ ...batchForm, schedule_text: e.target.value })}
-                    placeholder="Mon–Sat • 6:00 PM IST"
+                    placeholder="Mon&#8211;Sat &#8226; 6:00 PM IST"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
                   />
                 </div>
@@ -962,7 +1238,7 @@ export default function AdminPage() {
                     placeholder={
                       postType === 'announcement'
                         ? 'Tomorrow Class Rescheduled to 7:00 PM'
-                        : 'Lecture 04 — Electrostatics Annotated Notes PDF'
+                        : 'Lecture 04 &#8212; Electrostatics Annotated Notes PDF'
                     }
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
                   />
@@ -1028,6 +1304,372 @@ export default function AdminPage() {
               </div>
             </div>
           </div>
+        </div>
+      ) : (
+        /* ==================== TAB 3: LECTURE SESSIONS ==================== */
+        <div className="space-y-8">
+          {/* Lecture Sessions Manager */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm">
+            <h2 className="text-lg font-extrabold text-[#0F172A] mb-1">
+              Lecture Sessions Manager
+            </h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Manage daily class schedule, recordings, and materials for each batch. Sessions appear in student classroom.
+            </p>
+
+            <div className="mb-4">
+              <label className="block text-xs font-bold text-slate-600 mb-1">Select Batch</label>
+              <select
+                value={sessionsBatchId}
+                onChange={(e) => {
+                  setSessionsBatchId(e.target.value);
+                  setSessionForm({ ...EMPTY_SESSION_FORM });
+                }}
+                className="w-full sm:w-64 px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:border-[#4F46E5]"
+              >
+                <option value="">Select a batch...</option>
+                {batches
+                  .filter((b) => !b.is_archived)
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.title}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            {/* Bulk Create Button */}
+            <button
+              type="button"
+              onClick={() => setBulkCreateModal(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 mb-4"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Bulk Create Sessions
+            </button>
+
+            {/* Session Form */}
+            <form onSubmit={handleSaveSession} className="space-y-4 mb-6 p-4 bg-[#F8FAFC] rounded-xl border border-slate-200">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-sm font-extrabold text-[#0F172A]">
+                  {sessionForm.id ? 'Edit Session' : 'Create New Session'}
+                </h3>
+                {sessionForm.id && (
+                  <button
+                    type="button"
+                    onClick={() => setSessionForm({ ...EMPTY_SESSION_FORM })}
+                    className="text-xs font-semibold text-slate-500 hover:text-rose-600"
+                  >
+                    Clear Form
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Session Title</label>
+                  <input
+                    type="text"
+                    required
+                    value={sessionForm.title}
+                    onChange={(e) => setSessionForm({ ...sessionForm, title: e.target.value })}
+                    placeholder="Lecture 05 - Electrostatics"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Session Number</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={sessionForm.session_number}
+                    onChange={(e) => setSessionForm({ ...sessionForm, session_number: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Scheduled At</label>
+                  <input
+                    type="datetime-local"
+                    value={sessionForm.scheduled_at}
+                    onChange={(e) => setSessionForm({ ...sessionForm, scheduled_at: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Duration (minutes)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={sessionForm.duration_minutes}
+                    onChange={(e) => setSessionForm({ ...sessionForm, duration_minutes: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">YouTube Live ID</label>
+                  <input
+                    type="text"
+                    value={sessionForm.youtube_live_id}
+                    onChange={(e) => setSessionForm({ ...sessionForm, youtube_live_id: e.target.value })}
+                    placeholder="11-char ID or YouTube URL"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">YouTube Recording ID</label>
+                  <input
+                    type="text"
+                    value={sessionForm.youtube_recording_id}
+                    onChange={(e) => setSessionForm({ ...sessionForm, youtube_recording_id: e.target.value })}
+                    placeholder="11-char ID or YouTube URL"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Status</label>
+                  <select
+                    value={sessionForm.status}
+                    onChange={(e) => setSessionForm({ ...sessionForm, status: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  >
+                    <option value="upcoming">Upcoming</option>
+                    <option value="live">Live Now</option>
+                    <option value="completed">Completed</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">PDF Notes URL</label>
+                  <input
+                    type="url"
+                    value={sessionForm.pdf_notes_url}
+                    onChange={(e) => setSessionForm({ ...sessionForm, pdf_notes_url: e.target.value })}
+                    placeholder="https://drive.google.com/..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Description</label>
+                <textarea
+                  rows={2}
+                  value={sessionForm.description}
+                  onChange={(e) => setSessionForm({ ...sessionForm, description: e.target.value })}
+                  placeholder="Optional session description..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingSession || !sessionsBatchId}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50"
+              >
+                {savingSession ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Plus className="w-4 h-4" />
+                )}
+                {sessionForm.id ? 'Update Session' : 'Create Session'}
+              </button>
+            </form>
+
+            {/* Sessions List */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#F8FAFC] border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-4 font-bold">#</th>
+                    <th className="py-3 px-4 font-bold">Title</th>
+                    <th className="py-3 px-4 font-bold">Scheduled</th>
+                    <th className="py-3 px-4 font-bold">Duration</th>
+                    <th className="py-3 px-4 font-bold">Status</th>
+                    <th className="py-3 px-4 font-bold">Live ID</th>
+                    <th className="py-3 px-4 font-bold">Recording</th>
+                    <th className="py-3 px-4 font-bold">PDF</th>
+                    <th className="py-3 px-4 font-bold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {sessions.map((session) => (
+                    <tr key={session.id} className="hover:bg-slate-50/70">
+                      <td className="py-3.5 px-4 font-mono font-bold text-[#4F46E5]">{session.session_number}</td>
+                      <td className="py-3.5 px-4 font-semibold text-[#0F172A] max-w-xs truncate">{session.title}</td>
+                      <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                        {session.scheduled_at ? new Date(session.scheduled_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-500">{session.duration_minutes} min</td>
+                      <td className="py-3.5 px-4">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                            session.status === 'live' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
+                            session.status === 'completed' ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' :
+                            session.status === 'cancelled' ? 'bg-rose-50 text-rose-700 border border-rose-200' :
+                            'bg-amber-50 text-amber-700 border border-amber-200'
+                          }`}
+                        >
+                          {session.status}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-mono text-slate-600 max-w-[120px] truncate">
+                        {session.youtube_live_id || '—'}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-mono text-slate-600 max-w-[120px] truncate">
+                        {session.youtube_recording_id || '—'}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        {session.pdf_notes_url ? (
+                          <a href={session.pdf_notes_url} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-600 hover:underline">
+                            View PDF
+                          </a>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleEditSession(session)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSession(session.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {sessions.length === 0 && (
+                    <tr>
+                      <td colSpan={9} className="py-10 text-center text-sm text-slate-500">
+                        No sessions yet. Select a batch and create sessions above.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Bulk Create Modal */}
+          {bulkCreateModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+              <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
+                <h3 className="text-lg font-extrabold text-[#0F172A]">Bulk Create Sessions</h3>
+                <p className="text-xs text-slate-500">Creates sequential sessions on selected days of the week.</p>
+                <form onSubmit={handleBulkCreateSessions} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Start Date</label>
+                    <input
+                      type="date"
+                      value={bulkForm.start_date}
+                      onChange={(e) => setBulkForm({ ...bulkForm, start_date: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Days of Week (1=Mon, 7=Sun)</label>
+                    <div className="flex flex-wrap gap-1">
+                      {[1,2,3,4,5,6,7].map(d => (
+                        <label key={d} className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-50 border border-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={bulkForm.days_of_week.includes(d)}
+                            onChange={(e) => setBulkForm({
+                              ...bulkForm,
+                              days_of_week: e.target.checked
+                                ? [...bulkForm.days_of_week, d]
+                                : bulkForm.days_of_week.filter(x => x !== d)
+                            })}
+                            className="accent-[#4F46E5] w-3.5 h-3.5"
+                          />
+                          <span className="text-xs font-medium">{['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][d-1]}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Start Time</label>
+                      <input
+                        type="time"
+                        value={bulkForm.start_time}
+                        onChange={(e) => setBulkForm({ ...bulkForm, start_time: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Duration (min)</label>
+                      <input
+                        type="number"
+                        value={bulkForm.duration_minutes}
+                        onChange={(e) => setBulkForm({ ...bulkForm, duration_minutes: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Count</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={bulkForm.count}
+                        onChange={(e) => setBulkForm({ ...bulkForm, count: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Title Prefix</label>
+                      <input
+                        type="text"
+                        value={bulkForm.title_prefix}
+                        onChange={(e) => setBulkForm({ ...bulkForm, title_prefix: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-[#4F46E5]"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setBulkCreateModal(false)}
+                      className="flex-1 px-3 py-2 rounded-xl text-sm font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingSession}
+                      className="flex-1 px-3 py-2 rounded-xl text-sm font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50"
+                    >
+                      {savingSession ? 'Creating...' : 'Create Sessions'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

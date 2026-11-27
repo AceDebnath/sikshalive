@@ -72,6 +72,45 @@ CREATE TABLE IF NOT EXISTS public.announcements_and_notes (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- 1.6 Lecture Sessions (Daily class schedule, recordings, materials)
+CREATE TABLE IF NOT EXISTS public.lecture_sessions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  batch_id uuid NOT NULL REFERENCES public.batches(id) ON DELETE CASCADE,
+  title text NOT NULL,
+  description text,
+  session_number int NOT NULL,
+  scheduled_at timestamptz NOT NULL,
+  duration_minutes int NOT NULL DEFAULT 180,
+  youtube_live_id text CHECK (
+    youtube_live_id IS NULL
+    OR youtube_live_id = ''
+    OR char_length(youtube_live_id) = 11
+  ),
+  youtube_recording_id text CHECK (
+    youtube_recording_id IS NULL
+    OR youtube_recording_id = ''
+    OR char_length(youtube_recording_id) = 11
+  ),
+  status text NOT NULL DEFAULT 'upcoming' CHECK (status IN ('upcoming', 'live', 'completed', 'cancelled')),
+  pdf_notes_url text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT lecture_sessions_batch_number_unique UNIQUE (batch_id, session_number)
+);
+
+-- 1.7 Certificates (Course completion certificates with verification)
+CREATE TABLE IF NOT EXISTS public.certificates (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  batch_id uuid NOT NULL REFERENCES public.batches(id) ON DELETE CASCADE,
+  certificate_number text UNIQUE NOT NULL,
+  issued_at timestamptz NOT NULL DEFAULT now(),
+  criteria_json jsonb,
+  pdf_url text,
+  verified boolean NOT NULL DEFAULT true,
+  CONSTRAINT certificates_user_batch_unique UNIQUE (user_id, batch_id)
+);
+
 -- ============================================================================
 -- 2. INDEXES FOR 5,000+ STUDENTS ON FREE TIER
 -- ============================================================================
@@ -90,6 +129,18 @@ CREATE INDEX IF NOT EXISTS idx_enrollments_status_created
 
 CREATE INDEX IF NOT EXISTS idx_announcements_batch_created
   ON public.announcements_and_notes (batch_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_lecture_sessions_batch_number
+  ON public.lecture_sessions (batch_id, session_number);
+
+CREATE INDEX IF NOT EXISTS idx_lecture_sessions_scheduled
+  ON public.lecture_sessions (batch_id, scheduled_at);
+
+CREATE INDEX IF NOT EXISTS idx_certificates_number
+  ON public.certificates (certificate_number);
+
+CREATE INDEX IF NOT EXISTS idx_certificates_user_batch
+  ON public.certificates (user_id, batch_id);
 
 -- ============================================================================
 -- 3. SECURITY HELPER FUNCTIONS (SECURITY DEFINER to prevent RLS recursion)
@@ -334,6 +385,51 @@ CREATE POLICY "announcements_admin_delete"
   ON public.announcements_and_notes FOR DELETE
   TO authenticated
   USING (public.is_admin());
+
+-- -------------------- LECTURE SESSIONS --------------------
+ALTER TABLE public.lecture_sessions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "lecture_sessions_select_enrolled_or_admin" ON public.lecture_sessions;
+CREATE POLICY "lecture_sessions_select_enrolled_or_admin"
+  ON public.lecture_sessions FOR SELECT
+  TO authenticated
+  USING (
+    public.is_admin()
+    OR public.has_approved_enrollment(batch_id)
+  );
+
+DROP POLICY IF EXISTS "lecture_sessions_admin_all" ON public.lecture_sessions;
+CREATE POLICY "lecture_sessions_admin_all"
+  ON public.lecture_sessions FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+-- -------------------- CERTIFICATES --------------------
+ALTER TABLE public.certificates ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "certificates_select_own_or_admin" ON public.certificates;
+CREATE POLICY "certificates_select_own_or_admin"
+  ON public.certificates FOR SELECT
+  TO authenticated
+  USING (
+    auth.uid() = user_id
+    OR public.is_admin()
+  );
+
+-- Public verification (no auth required)
+DROP POLICY IF EXISTS "certificates_public_verify" ON public.certificates;
+CREATE POLICY "certificates_public_verify"
+  ON public.certificates FOR SELECT
+  TO anon, authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS "certificates_admin_all" ON public.certificates;
+CREATE POLICY "certificates_admin_all"
+  ON public.certificates FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
 
 -- ============================================================================
 -- 5. OPTIONAL SEED DATA (Sample Indian EdTech Batches)
