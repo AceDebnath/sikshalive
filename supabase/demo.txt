@@ -1,0 +1,60 @@
+-- WARNING: This schema is for context only and is not meant to be run.
+-- Table order and constraints may not be valid for execution.
+
+CREATE TABLE public.profiles (
+  id uuid NOT NULL,
+  full_name text NOT NULL,
+  email text NOT NULL UNIQUE,
+  phone text NOT NULL,
+  role text NOT NULL DEFAULT 'student'::text CHECK (role = ANY (ARRAY['admin'::text, 'student'::text])),
+  active_session_id text,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT profiles_pkey PRIMARY KEY (id),
+  CONSTRAINT profiles_id_fkey FOREIGN KEY (id) REFERENCES auth.users(id)
+);
+CREATE TABLE public.batches (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  slug text NOT NULL UNIQUE,
+  title text NOT NULL,
+  short_description text,
+  full_description text,
+  syllabus jsonb NOT NULL DEFAULT '[]'::jsonb,
+  price_inr integer NOT NULL CHECK (price_inr >= 0),
+  thumbnail_url text,
+  schedule_text text,
+  is_published boolean NOT NULL DEFAULT true,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  is_archived boolean NOT NULL DEFAULT false,
+  ends_at timestamp with time zone,
+  CONSTRAINT batches_pkey PRIMARY KEY (id)
+);
+CREATE TABLE public.batch_secrets (
+  batch_id uuid NOT NULL,
+  youtube_live_id text CHECK (youtube_live_id IS NULL OR youtube_live_id = ''::text OR char_length(youtube_live_id) = 11),
+  is_live_now boolean NOT NULL DEFAULT false,
+  CONSTRAINT batch_secrets_pkey PRIMARY KEY (batch_id),
+  CONSTRAINT batch_secrets_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES public.batches(id)
+);
+CREATE TABLE public.enrollments (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL,
+  batch_id uuid NOT NULL,
+  amount_paid integer NOT NULL CHECK (amount_paid >= 0),
+  utr_number text NOT NULL UNIQUE CHECK (utr_number ~ '^[A-Za-z0-9]{10,22}$'::text),
+  payment_gateway_order_id text,
+  status text NOT NULL DEFAULT 'pending'::text CHECK (status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text])),
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT enrollments_pkey PRIMARY KEY (id),
+  CONSTRAINT enrollments_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.profiles(id),
+  CONSTRAINT enrollments_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES public.batches(id)
+);
+CREATE TABLE public.announcements_and_notes (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  batch_id uuid NOT NULL,
+  type text NOT NULL CHECK (type = ANY (ARRAY['announcement'::text, 'note'::text])),
+  title text NOT NULL,
+  content text NOT NULL,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT announcements_and_notes_pkey PRIMARY KEY (id),
+  CONSTRAINT announcements_and_notes_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES public.batches(id)
+);
