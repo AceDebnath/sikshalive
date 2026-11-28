@@ -233,7 +233,7 @@ export function AuthProvider({ children }) {
         return { user: null, profile: null, needsEmailConfirm: true };
       }
 
-      // On successful sign-in, upsert profile + bind device session
+      // On successful sign-in, upsert profile + BIND DEVICE SESSION (atomic)
       if (data.user) {
         await supabase.from('profiles').upsert(
           {
@@ -246,16 +246,20 @@ export function AuthProvider({ children }) {
           { onConflict: 'id' }
         );
 
+        // Bind device session BEFORE verifySessionLock - sets both localStorage & DB atomically
+        await bindDeviceSession(data.user.id);
+
         const loadedProfile = await fetchProfile(data.user.id);
         setUser(data.user);
         setupProfileRealtime(data.user.id);
+        // verifySessionLock will now find matching tokens (we just set them)
         await verifySessionLock(data.user.id);
         return { user: data.user, profile: loadedProfile, needsEmailConfirm: false };
       }
 
       return { user: data?.user ?? null, profile: null, needsEmailConfirm: true };
     },
-    [fetchProfile, verifySessionLock, setupProfileRealtime]
+    [fetchProfile, verifySessionLock, setupProfileRealtime, bindDeviceSession]
   );
 
   const signUp = useCallback(
@@ -294,16 +298,20 @@ export function AuthProvider({ children }) {
           { onConflict: 'id' }
         );
 
+        // Bind device session BEFORE verifySessionLock - sets both localStorage & DB atomically
+        await bindDeviceSession(data.user.id);
+
         const loadedProfile = await fetchProfile(data.user.id);
         setUser(data.user);
         setupProfileRealtime(data.user.id);
+        // verifySessionLock will now find matching tokens (we just set them)
         await verifySessionLock(data.user.id);
         return { user: data.user, profile: loadedProfile, needsEmailConfirm: false };
       }
 
       return { user: data?.user ?? null, profile: null, needsEmailConfirm: true };
     },
-    [fetchProfile, verifySessionLock, setupProfileRealtime]
+    [fetchProfile, verifySessionLock, setupProfileRealtime, bindDeviceSession]
   );
 
   const value = {
