@@ -215,7 +215,11 @@ export function AuthProvider({ children }) {
   }, [fetchProfile, verifySessionLock, setupProfileRealtime]);
 
   const signIn = useCallback(
-    async (email, password) => {
+    async (credentials) => {
+      // Support both signIn(email, password) and signIn({ email, password })
+      const email = credentials?.email ?? credentials;
+      const password = credentials?.password ?? arguments[1];
+      
       const { data, error } = await supabase.auth.signInWithPassword({
         email,
         password,
@@ -255,7 +259,13 @@ export function AuthProvider({ children }) {
   );
 
   const signUp = useCallback(
-    async (email, password, fullName, phone) => {
+    async (params) => {
+      // Support both signUp({ email, password, fullName, phone }) and signUp(email, password, fullName, phone)
+      const email = params?.email ?? params;
+      const password = params?.password ?? arguments[1];
+      const fullName = params?.fullName ?? arguments[2];
+      const phone = params?.phone ?? arguments[3];
+      
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
