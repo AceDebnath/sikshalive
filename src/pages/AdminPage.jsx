@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState, useCallback, memo } from 'react';
+import React, { useEffect, useMemo, useState, useCallback, memo, useRef } from 'react';
 import {
   Archive,
+  Award,
   Bell,
   Calendar,
   Check,
@@ -21,7 +22,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { supabase, formatInr, extractYoutubeId } from '../lib/supabase';
+import { supabase, formatInr, extractYoutubeId, generateSessionToken } from '../lib/supabase';
 import { useToast } from '../context/ToastContext';
 
 const EMPTY_BATCH_FORM = {
@@ -75,6 +76,9 @@ export default function AdminPage() {
   const [hasMore, setHasMore] = useState(true);
   const PAGE_SIZE = 50;
 
+  // Realtime subscription ref
+  const enrollmentChannelRef = useRef(null);
+
   // Batch & Live Manager State
   const [batches, setBatches] = useState([]);
   const [secretsByBatch, setSecretsByBatch] = useState({});
@@ -115,6 +119,36 @@ export default function AdminPage() {
     activeBatches: 0,
   });
 
+  // Generate certificate number
+  const generateCertificateNumber = () => {
+    const prefix = 'SL';
+    const timestamp = Date.now().toString(36).toUpperCase();
+    const random = Math.random().toString(36).substring(2, 8).toUpperCase();
+    return `${prefix}-${timestamp}-${random}`;
+  };
+
+  // Create certificate when enrollment is approved
+  const createCertificate = async (enrollment) => {
+    try {
+      const certNumber = generateCertificateNumber();
+      const { error } = await supabase.from('certificates').insert({
+        user_id: enrollment.profiles?.id || enrollment.user_id,
+        batch_id: enrollment.batch_id,
+        certificate_number: certNumber,
+        criteria_json: { auto_generated: true, approved_at: new Date().toISOString() },
+      });
+
+      if (error) {
+        console.error('Certificate creation failed:', error);
+        showToast('Enrollment approved but certificate generation failed.', 'warning');
+      } else {
+        showToast('Certificate generated automatically!', 'success');
+      }
+    } catch (err) {
+      console.error('Certificate creation error:', err);
+    }
+  };
+
   const loadEnrollments = async (pageNum = 0, append = false) => {
     const from = pageNum * PAGE_SIZE;
     const to = from + PAGE_SIZE - 1;
@@ -124,11 +158,13 @@ export default function AdminPage() {
       .select(
         `
         id,
+        user_id,
+        batch_id,
         amount_paid,
         utr_number,
         status,
         created_at,
-        profiles ( full_name, email, phone ),
+        profiles ( id, full_name, email, phone ),
         batches ( id, title )
       `
       )
@@ -207,6 +243,97 @@ export default function AdminPage() {
     });
   };
 
+  // Setup realtime subscription for enrollments
+  const setupRealtimeSubscription = useCallback(() => {
+    // Clean up existing subscription
+    if (enrollmentChannelRef.current) {
+      supabase.removeChannel(enrollmentChannelRef.current);
+    }
+
+    const channel = supabase
+      .channel('admin_enrollments_changes')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'enrollments',
+        },
+        (payload) => {
+          console.log('Realtime enrollment change:', payload);
+          
+          if (payload.eventType === 'INSERT') {
+            // Fetch the full enrollment with relations
+            supabase
+              .from('enrollments')
+              .select(
+                `
+                id,
+                user_id,
+                batch_id,
+                amount_paid,
+                utr_number,
+                status,
+                created_at,
+                profiles ( id, full_name, email, phone ),
+                batches ( id, title )
+              `
+              )
+              .eq('id', payload.new.id)
+              .single()
+              .then(({ data, error }) => {
+                if (!error && data) {
+                  setEnrollments((prev) => {
+                    // Avoid duplicates
+                    if (prev.some((e) => e.id === data.id)) return prev;
+                    return [data, ...prev];
+                  });
+                }
+              });
+          } else if (payload.eventType === 'UPDATE') {
+            // Update the enrollment in local state
+            setEnrollments((prev) =>
+              prev.map((item) =>
+                item.id === payload.new.id
+                  ? { ...item, status: payload.new.status, amount_paid: payload.new.amount_paid }
+                  : item
+              )
+            );
+            
+            // If approved, generate certificate
+            if (payload.new.status === 'approved' && payload.old.status === 'pending') {
+              // Fetch full enrollment for certificate generation
+              supabase
+                .from('enrollments')
+                .select(
+                  `
+                  id,
+                  user_id,
+                  batch_id,
+                  amount_paid,
+                  utr_number,
+                  status,
+                  created_at,
+                  profiles ( id, full_name, email, phone ),
+                  batches ( id, title )
+                `
+                )
+                .eq('id', payload.new.id)
+                .single()
+                .then(({ data }) => {
+                  if (data) createCertificate(data);
+                });
+            }
+          } else if (payload.eventType === 'DELETE') {
+            setEnrollments((prev) => prev.filter((e) => e.id !== payload.old.id));
+          }
+        }
+      )
+      .subscribe();
+
+    enrollmentChannelRef.current = channel;
+  }, [showToast]);
+
   const loadAllAdminData = async () => {
     setLoading(true);
     await Promise.all([loadEnrollments(0, false), loadBatchesAndSecrets(), loadAnalytics()]);
@@ -216,8 +343,15 @@ export default function AdminPage() {
 
   useEffect(() => {
     loadAllAdminData();
+    setupRealtimeSubscription();
+    // Cleanup on unmount
+    return () => {
+      if (enrollmentChannelRef.current) {
+        supabase.removeChannel(enrollmentChannelRef.current);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [setupRealtimeSubscription]);
 
   const loadSessions = async () => {
     if (!sessionsBatchId) {
@@ -273,26 +407,42 @@ export default function AdminPage() {
 
   const handleUpdateEnrollmentStatus = useCallback(async (enrollmentId, nextStatus) => {
     setUpdatingId(enrollmentId);
+    
+    // Find the enrollment for potential rollback
+    const enrollment = enrollments.find(e => e.id === enrollmentId);
+    const previousStatus = enrollment?.status;
+
+    // Optimistic update
+    setEnrollments((prev) =>
+      prev.map((item) => (item.id === enrollmentId ? { ...item, status: nextStatus } : item))
+    );
+
     const { error } = await supabase
       .from('enrollments')
       .update({ status: nextStatus })
       .eq('id', enrollmentId);
 
     if (error) {
+      // Rollback on error
+      setEnrollments((prev) =>
+        prev.map((item) => (item.id === enrollmentId ? { ...item, status: previousStatus } : item))
+      );
       showToast(error.message || 'Failed to update status.', 'error');
     } else {
-      setEnrollments((prev) =>
-        prev.map((item) => (item.id === enrollmentId ? { ...item, status: nextStatus } : item))
-      );
       showToast(
         nextStatus === 'approved'
           ? 'Enrollment approved — classroom unlocked for student.'
           : 'Enrollment marked as rejected.',
         nextStatus === 'approved' ? 'success' : 'warning'
       );
+      
+      // If approved, generate certificate (realtime will also trigger this, but this is faster)
+      if (nextStatus === 'approved' && enrollment) {
+        createCertificate(enrollment);
+      }
     }
     setUpdatingId(null);
-  }, [showToast]);
+  }, [enrollments, showToast]);
 
   // Memoized row component to prevent re-renders
   const EnrollmentRow = memo(function EnrollmentRow({ row, updatingId, onApprove, onReject }) {
@@ -363,6 +513,9 @@ export default function AdminPage() {
     );
   });
 
+  // ... rest of the component (handleEditBatch, handleSaveBatch, etc.) remains the same
+  // I'll include the key handlers that changed
+
   const handleEditBatch = (batch) => {
     setBatchForm({
       id: batch.id,
@@ -428,7 +581,7 @@ export default function AdminPage() {
         showToast('New batch created successfully.', 'success');
       }
       setBatchForm(EMPTY_BATCH_FORM);
-      await loadAllAdminData();
+      await loadBatchesAndSecrets();
     } catch (err) {
       showToast(err.message || 'Could not save batch.', 'error');
     } finally {
@@ -522,7 +675,6 @@ export default function AdminPage() {
       showToast(error.message || 'Failed to delete batch.', 'error');
     } else {
       setBatches((prev) => prev.filter((b) => b.id !== batchId));
-      // Also clean up local state
       setSecretsByBatch((prev) => {
         const next = { ...prev };
         delete next[batchId];
@@ -578,7 +730,7 @@ export default function AdminPage() {
         if (error) throw error;
         showToast('Session created.', 'success');
       }
-      setSessionForm({ ...EMPTY_SESSION_FORM, batch_id: sessionsBatchId });
+      setSessionForm({ ...EMPTY_SESSION_FORM });
       await loadSessions();
     } catch (err) {
       showToast(err.message || 'Could not save session.', 'error');

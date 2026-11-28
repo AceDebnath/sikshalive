@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -30,9 +30,21 @@ export default function ClassroomPage() {
   const [loading, setLoading] = useState(true);
   const [batchExpiry, setBatchExpiry] = useState({ isExpired: false, isArchived: false, isAccessible: true });
 
+  // Realtime channel refs
+  const feedChannelRef = useRef(null);
+  const sessionsChannelRef = useRef(null);
+  const secretsChannelRef = useRef(null);
+
   const loadClassroom = async () => {
     if (!user?.id || !batchId) return;
     setLoading(true);
+
+    // IMMEDIATE session lock verification on load
+    const sessionValid = await verifySessionLock(user.id);
+    if (!sessionValid) {
+      setLoading(false);
+      return; // verifySessionLock will redirect to login
+    }
 
     // Run batch fetch + enrollment check in parallel
     const [{ data: batchData }, { data: enr }] = await Promise.all([
@@ -86,13 +98,113 @@ export default function ClassroomPage() {
       setSecrets(secretData || null);
       setFeed(feedData || []);
       setSessions(sessionsData || []);
+
+      // Setup realtime subscriptions for this batch
+      setupRealtimeSubscriptions(batchId);
     }
 
     setLoading(false);
   };
 
+  const setupRealtimeSubscriptions = (currentBatchId) => {
+    // Clean up existing subscriptions
+    if (feedChannelRef.current) supabase.removeChannel(feedChannelRef.current);
+    if (sessionsChannelRef.current) supabase.removeChannel(sessionsChannelRef.current);
+    if (secretsChannelRef.current) supabase.removeChannel(secretsChannelRef.current);
+
+    // Feed (announcements & notes) realtime
+    const feedChannel = supabase
+      .channel(`classroom_feed_${currentBatchId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'announcements_and_notes',
+          filter: `batch_id=eq.${currentBatchId}`,
+        },
+        (payload) => {
+          console.log('Realtime feed change:', payload);
+          
+          if (payload.eventType === 'INSERT') {
+            setFeed((prev) => {
+              if (prev.some((f) => f.id === payload.new.id)) return prev;
+              return [payload.new, ...prev];
+            });
+          } else if (payload.eventType === 'UPDATE') {
+            setFeed((prev) =>
+              prev.map((f) => (f.id === payload.new.id ? payload.new : f))
+            );
+          } else if (payload.eventType === 'DELETE') {
+            setFeed((prev) => prev.filter((f) => f.id !== payload.old.id));
+          }
+        }
+      )
+      .subscribe();
+
+    // Sessions realtime
+    const sessionsChannel = supabase
+      .channel(`classroom_sessions_${currentBatchId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'lecture_sessions',
+          filter: `batch_id=eq.${currentBatchId}`,
+        },
+        (payload) => {
+          console.log('Realtime session change:', payload);
+          
+          if (payload.eventType === 'INSERT') {
+            setSessions((prev) => {
+              if (prev.some((s) => s.id === payload.new.id)) return prev;
+              return [...prev, payload.new].sort((a, b) => a.session_number - b.session_number);
+            });
+          } else if (payload.eventType === 'UPDATE') {
+            setSessions((prev) =>
+              prev.map((s) => (s.id === payload.new.id ? payload.new : s))
+                .sort((a, b) => a.session_number - b.session_number)
+            );
+          } else if (payload.eventType === 'DELETE') {
+            setSessions((prev) => prev.filter((s) => s.id !== payload.old.id));
+          }
+        }
+      )
+      .subscribe();
+
+    // Batch secrets realtime (for live stream updates)
+    const secretsChannel = supabase
+      .channel(`classroom_secrets_${currentBatchId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'batch_secrets',
+          filter: `batch_id=eq.${currentBatchId}`,
+        },
+        (payload) => {
+          console.log('Realtime secrets change:', payload);
+          setSecrets(payload.new);
+        }
+      )
+      .subscribe();
+
+    feedChannelRef.current = feedChannel;
+    sessionsChannelRef.current = sessionsChannel;
+    secretsChannelRef.current = secretsChannel;
+  };
+
   useEffect(() => {
     loadClassroom();
+    
+    // Cleanup on unmount
+    return () => {
+      if (feedChannelRef.current) supabase.removeChannel(feedChannelRef.current);
+      if (sessionsChannelRef.current) supabase.removeChannel(sessionsChannelRef.current);
+      if (secretsChannelRef.current) supabase.removeChannel(secretsChannelRef.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [batchId, user?.id, isAdmin]);
 
@@ -408,28 +520,27 @@ export default function ClassroomPage() {
                             minute: '2-digit',
                           })}
                         </span>
+                        <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          item.type === 'announcement'
+                            ? 'bg-indigo-50 text-[#4F46E5] border border-indigo-200'
+                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        }`}>
+                          {item.type}
+                        </span>
                       </div>
-
-                      {item.type === 'announcement' ? (
-                        <p className="mt-1.5 text-sm text-slate-700 whitespace-pre-line">
-                          {item.content}
-                        </p>
-                      ) : (
-                        <p className="mt-1 text-xs text-slate-500">
-                          View-only study material PDF
-                        </p>
-                      )}
+                      <p className="mt-1.5 text-sm text-slate-700 whitespace-pre-line max-w-md sm:max-w-none">
+                        {item.content}
+                      </p>
                     </div>
-
-                    {item.type === 'note' && (
+                    {item.type === 'note' && item.content && (
                       <a
                         href={item.content}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] shrink-0 transition"
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-[#4F46E5] hover:bg-[#4338CA] shrink-0"
                       >
-                        Open PDF
                         <ExternalLink className="w-3.5 h-3.5" />
+                        Open PDF
                       </a>
                     )}
                   </div>

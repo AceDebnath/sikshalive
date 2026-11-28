@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -21,6 +21,9 @@ export default function DashboardPage() {
   const [certificates, setCertificates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadingCerts, setLoadingCerts] = useState(true);
+
+  // Realtime subscription ref
+  const enrollmentChannelRef = useRef(null);
 
   const loadEnrollments = async () => {
     if (!user?.id) return;
@@ -85,10 +88,150 @@ export default function DashboardPage() {
     setLoadingCerts(false);
   };
 
+  // Setup realtime subscription for enrollments
+  const setupRealtimeSubscription = () => {
+    if (!user?.id) return;
+
+    // Clean up existing subscription
+    if (enrollmentChannelRef.current) {
+      supabase.removeChannel(enrollmentChannelRef.current);
+    }
+
+    const channel = supabase
+      .channel(`student_enrollments_${user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'enrollments',
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          console.log('Realtime enrollment change:', payload);
+          
+          if (payload.eventType === 'INSERT') {
+            // Fetch the full enrollment with batch data
+            supabase
+              .from('enrollments')
+              .select(
+                `
+                id,
+                batch_id,
+                amount_paid,
+                utr_number,
+                status,
+                created_at,
+                batches (
+                  id,
+                  slug,
+                  title,
+                  short_description,
+                  thumbnail_url,
+                  schedule_text,
+                  ends_at,
+                  is_archived
+                )
+              `
+              )
+              .eq('id', payload.new.id)
+              .single()
+              .then(({ data, error }) => {
+                if (!error && data) {
+                  setEnrollments((prev) => {
+                    // Avoid duplicates
+                    if (prev.some((e) => e.id === data.id)) return prev;
+                    return [data, ...prev];
+                  });
+                }
+              });
+          } else if (payload.eventType === 'UPDATE') {
+            // Update the enrollment in local state
+            setEnrollments((prev) =>
+              prev.map((item) =>
+                item.id === payload.new.id
+                  ? { ...item, status: payload.new.status, amount_paid: payload.new.amount_paid }
+                  : item
+              )
+            );
+          } else if (payload.eventType === 'DELETE') {
+            setEnrollments((prev) => prev.filter((e) => e.id !== payload.old.id));
+          }
+        }
+      )
+      .subscribe();
+
+    enrollmentChannelRef.current = channel;
+  };
+
+  // Setup realtime for certificates
+  const setupCertificateSubscription = () => {
+    if (!user?.id) return;
+
+    const channel = supabase
+      .channel(`student_certificates_${user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'certificates',
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          console.log('New certificate:', payload);
+          // Fetch full certificate with batch data
+          supabase
+            .from('certificates')
+            .select(
+              `
+              id,
+              certificate_number,
+              issued_at,
+              pdf_url,
+              verified,
+              criteria_json,
+              batches (
+                id,
+                title,
+                thumbnail_url
+              )
+            `
+            )
+            .eq('id', payload.new.id)
+            .single()
+            .then(({ data, error }) => {
+              if (!error && data) {
+                setCertificates((prev) => {
+                  if (prev.some((c) => c.id === data.id)) return prev;
+                  return [data, ...prev];
+                });
+              }
+            });
+        }
+      )
+      .subscribe();
+
+    return channel;
+  };
+
   useEffect(() => {
     loadEnrollments();
     loadCertificates();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
+  // Setup realtime subscriptions when user is loaded
+  useEffect(() => {
+    if (!user?.id) return;
+    
+    const enrollmentChannel = setupRealtimeSubscription();
+    const certificateChannel = setupCertificateSubscription();
+
+    return () => {
+      if (enrollmentChannel) supabase.removeChannel(enrollmentChannel);
+      if (certificateChannel) supabase.removeChannel(certificateChannel);
+    };
   }, [user?.id]);
 
   return (

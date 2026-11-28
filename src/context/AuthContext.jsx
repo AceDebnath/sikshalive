@@ -11,6 +11,7 @@ export function AuthProvider({ children }) {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const signingOutRef = useRef(false);
+  const profileChannelRef = useRef(null);
 
   const fetchProfile = useCallback(async (userId) => {
     if (!userId) {
@@ -110,130 +111,189 @@ export function AuthProvider({ children }) {
     [user?.id, bindDeviceSession, signOut]
   );
 
+  // Setup realtime subscription for profile changes (session lock)
+  const setupProfileRealtime = useCallback((userId) => {
+    if (!userId) return;
+
+    // Clean up existing subscription
+    if (profileChannelRef.current) {
+      supabase.removeChannel(profileChannelRef.current);
+    }
+
+    const channel = supabase
+      .channel(`profile_changes_${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'profiles',
+          filter: `id=eq.${userId}`,
+        },
+        async (payload) => {
+          console.log('Realtime profile change:', payload);
+          
+          // Update local profile state
+          setProfile(payload.new);
+          
+          // Check session lock immediately on any profile update
+          const localToken = localStorage.getItem(SESSION_TOKEN_KEY);
+          if (!localToken || payload.new.active_session_id !== localToken) {
+            // Session invalidated - sign out
+            await signOut(
+              'Logged out because your account was signed in on another device.',
+              'warning'
+            );
+          }
+        }
+      )
+      .subscribe();
+
+    profileChannelRef.current = channel;
+  }, [signOut]);
+
   useEffect(() => {
     let mounted = true;
 
-    async function initAuth() {
-      try {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
+    const initAuth = async () => {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
 
-        if (!mounted) return;
-        const currentUser = session?.user ?? null;
-        setUser(currentUser);
+      if (!mounted) return;
 
-        if (currentUser) {
-          await fetchProfile(currentUser.id);
-        }
-      } finally {
-        if (mounted) setLoading(false);
+      if (session?.user) {
+        const loadedProfile = await fetchProfile(session.user.id);
+        setUser(session.user);
+        
+        // Setup realtime for profile changes (session lock)
+        setupProfileRealtime(session.user.id);
+        
+        // Verify session lock on initial load
+        await verifySessionLock(session.user.id);
+      } else {
+        setUser(null);
+        setProfile(null);
+        setLoading(false);
       }
-    }
+    };
 
     initAuth();
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      const currentUser = session?.user ?? null;
-      setUser(currentUser);
-      if (currentUser) {
-        // Defer Supabase query outside the auth callback tick
-        setTimeout(() => {
-          fetchProfile(currentUser.id);
-        }, 0);
-      } else {
+    } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (!mounted) return;
+
+      if (event === 'SIGNED_IN' && session?.user) {
+        const loadedProfile = await fetchProfile(session.user.id);
+        setUser(session.user);
+        setupProfileRealtime(session.user.id);
+        await verifySessionLock(session.user.id);
+      } else if (event === 'SIGNED_OUT') {
+        // Clean up realtime subscription
+        if (profileChannelRef.current) {
+          supabase.removeChannel(profileChannelRef.current);
+        }
+        localStorage.removeItem(SESSION_TOKEN_KEY);
+        setUser(null);
         setProfile(null);
+        setLoading(false);
+      } else if (event === 'TOKEN_REFRESHED' && session?.user) {
+        setUser(session.user);
       }
     });
 
     return () => {
       mounted = false;
       subscription.unsubscribe();
-    };
-  }, [fetchProfile]);
-
-  // Lightweight re-verification when user returns to browser tab
-  // Throttled: only runs if last check was > 5 min ago
-  useEffect(() => {
-    if (!user?.id) return;
-    let lastCheck = 0;
-    const handleFocus = () => {
-      const now = Date.now();
-      if (now - lastCheck > 300000) { // 5 min throttle
-        lastCheck = now;
-        verifySessionLock(user.id);
+      if (profileChannelRef.current) {
+        supabase.removeChannel(profileChannelRef.current);
       }
     };
-    window.addEventListener('focus', handleFocus);
-    return () => window.removeEventListener('focus', handleFocus);
-  }, [user?.id, verifySessionLock]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchProfile, verifySessionLock, setupProfileRealtime]);
 
   const signIn = useCallback(
-    async ({ email, password }) => {
+    async (email, password) => {
       const { data, error } = await supabase.auth.signInWithPassword({
-        email: email.trim().toLowerCase(),
+        email,
         password,
       });
 
       if (error) throw error;
 
-      if (data?.user) {
-        await bindDeviceSession(data.user.id);
-        const loadedProfile = await fetchProfile(data.user.id);
-        setUser(data.user);
-        return { user: data.user, profile: loadedProfile };
+      // Check email confirmation
+      if (data.user && !data.user.email_confirmed_at) {
+        await supabase.auth.signOut();
+        return { user: null, profile: null, needsEmailConfirm: true };
       }
-      return { user: null, profile: null };
-    },
-    [bindDeviceSession, fetchProfile]
-  );
 
-  const signUp = useCallback(
-    async ({ fullName, email, phone, password }) => {
-      const cleanEmail = email.trim().toLowerCase();
-      const cleanName = fullName.trim();
-      const cleanPhone = phone.trim();
-
-      const { data, error } = await supabase.auth.signUp({
-        email: cleanEmail,
-        password,
-        options: {
-          data: {
-            full_name: cleanName,
-            phone: cleanPhone,
-          },
-        },
-      });
-
-      if (error) throw error;
-
-      if (data?.user && data?.session) {
-        // Ensure profile exists and bind initial device session token
-        const sessionToken = generateSessionToken();
-        localStorage.setItem(SESSION_TOKEN_KEY, sessionToken);
-
+      // On successful sign-in, upsert profile + bind device session
+      if (data.user) {
         await supabase.from('profiles').upsert(
           {
             id: data.user.id,
-            full_name: cleanName,
-            email: cleanEmail,
-            phone: cleanPhone,
+            email: data.user.email,
+            full_name: data.user.user_metadata?.full_name || '',
+            phone: data.user.user_metadata?.phone || '',
             role: 'student',
-            active_session_id: sessionToken,
           },
           { onConflict: 'id' }
         );
 
         const loadedProfile = await fetchProfile(data.user.id);
         setUser(data.user);
+        setupProfileRealtime(data.user.id);
+        await verifySessionLock(data.user.id);
         return { user: data.user, profile: loadedProfile, needsEmailConfirm: false };
       }
 
       return { user: data?.user ?? null, profile: null, needsEmailConfirm: true };
     },
-    [fetchProfile]
+    [fetchProfile, verifySessionLock, setupProfileRealtime]
+  );
+
+  const signUp = useCallback(
+    async (email, password, fullName, phone) => {
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { full_name: fullName, phone },
+        },
+      });
+
+      if (error) throw error;
+
+      if (data.user && !data.session) {
+        // Email confirmation required
+        return { user: data.user, profile: null, needsEmailConfirm: true };
+      }
+
+      if (data.user && data.session) {
+        // Auto-confirmed (email confirm disabled in Supabase)
+        await supabase.from('profiles').upsert(
+          {
+            id: data.user.id,
+            email: data.user.email,
+            full_name: fullName,
+            phone,
+            role: 'student',
+          },
+          { onConflict: 'id' }
+        );
+
+        const loadedProfile = await fetchProfile(data.user.id);
+        setUser(data.user);
+        setupProfileRealtime(data.user.id);
+        await verifySessionLock(data.user.id);
+        return { user: data.user, profile: loadedProfile, needsEmailConfirm: false };
+      }
+
+      return { user: data?.user ?? null, profile: null, needsEmailConfirm: true };
+    },
+    [fetchProfile, verifySessionLock, setupProfileRealtime]
   );
 
   const value = {
